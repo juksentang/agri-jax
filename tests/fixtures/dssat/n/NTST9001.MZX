@@ -1,0 +1,93 @@
+*EXP.DETAILS: NTST9001MZ SYNTHETIC NITROGEN INPUT TEST FILE
+
+*GENERAL
+@PEOPLE
+-99
+@ADDRESS
+-99
+@SITE
+synthetic
+
+*TREATMENTS                        -------------FACTOR LEVELS------------
+@N R O C TNAME.................... CU FL SA IC MP MI MF MR MC MT ME MH SM
+ 1 1 0 0 SURFACE AMMONIUM NITRATE   1  1  0  1  1  0  1  0  0  0  0  0  1
+ 2 1 0 0 INCORPORATED UREA TWICE    1  1  0  2  1  0  2  0  0  0  0  0  1
+ 3 1 0 0 BANDED AMMONIA NO IC       1  1  0  0  1  0  3  0  0  0  0  0  1
+ 4 1 0 0 DEEP UREA AT YEAR END      1  1  0  1  1  0  4  0  0  0  0  0  1
+ 5 1 0 0 SURFACE THEN INCORPORATED  1  1  0  1  1  0  5  0  0  0  0  0  1
+ 6 1 0 0 APPLIED RESIDUE            1  1  0  1  1  0  1  1  0  0  0  0  2
+ 7 1 0 0 SURFACE INITIAL RESIDUE    1  1  0  3  1  0  1  0  0  0  0  0  1
+ 8 1 0 0 UREASE INHIBITOR           1  1  0  1  1  0  6  0  0  0  0  0  1
+ 9 1 0 0 TWO ON ONE DAY             1  1  0  1  1  0  7  0  0  0  0  0  1
+10 1 0 0 CONTROLLED RELEASE         1  1  0  1  1  0  8  0  0  0  0  0  1
+11 1 0 0 IN IRRIGATION WATER        1  1  0  1  1  0  9  0  0  0  0  0  1
+12 1 0 0 NO FERTILISER              1  1  0  1  1  0  0  0  0  0  0  0  1
+13 1 0 0 RESIDUE HALF ON SURFACE    1  1  0  1  1  0  0  2  0  0  0  0  2
+
+*CULTIVARS
+@C CR INGENO CNAME
+ 1 MZ IB0035 McCurdy 84aa
+
+*FIELDS
+@L ID_FIELD WSTA....  FLSA  FLOB  FLDT  FLDD  FLDS  FLST SLTX  SLDP  ID_SOIL    FLNAME
+ 1 NTST0001 NTST       -99     0 DR000     0     0 00000 -99    100  NT00000001 synthetic
+
+*INITIAL CONDITIONS
+@C   PCR ICDAT  ICRT  ICND  ICRN  ICRE  ICWD ICRES ICREN ICREP ICRIP ICRID ICNAME
+ 1    MZ 90090   150   -99     1     1   -99  1200   .75   -99   100    20 layers
+@C  ICBL  SH2O  SNH4  SNO3
+ 1    10  .200   .45   2.5
+ 1    30  .200   -99  12.3
+ 1    60  .210   0.0   0.7
+ 1   100  .220   3.3 23.47
+@C   PCR ICDAT  ICRT  ICND  ICRN  ICRE  ICWD ICRES ICREN ICREP ICRIP ICRID ICNAME
+ 2    MZ 90090   -99   -99   -99   -99   -99   -99   -99   -99   -99   -99 no layers
+@C  ICBL  SH2O  SNH4  SNO3
+@C   PCR ICDAT  ICRT  ICND  ICRN  ICRE  ICWD ICRES ICREN ICREP ICRIP ICRID ICNAME
+ 3    SB 90090   100     0     1     1   -99  1000   1.2     0    50    15 half on the surface
+@C  ICBL  SH2O  SNH4  SNO3
+ 3   100  .200   1.0   1.0
+
+*PLANTING DETAILS
+@P PDATE EDATE  PPOP  PPOE  PLME  PLDS  PLRS  PLRD  PLDP  PLWT  PAGE  PENV  PLPH  SPRL                        PLNAME
+ 1 90095   -99   7.2   7.2     S     R    61     0     7   -99   -99   -99   -99     0                        -99
+
+*FERTILIZERS (INORGANIC)
+@F FDATE  FMCD  FACD  FDEP  FAMN  FAMP  FAMK  FAMC  FAMO  FOCD FERNAME
+ 1 90100 FE001 AP001    10    30     0     0     0     0   -99 -99
+ 2 90100 FE005 AP002    15    60     0     0     0     0   -99 -99
+ 2 90110 FE005 AP002     5    40     0     0     0     0   -99 -99
+ 3 90105 FE004 AP004    20    50     0     0     0     0   -99 -99
+ 4 90355 FE005 AP009     5    40     0     0     0     0   -99 -99
+ 5 90120 FE027 AP003     0    20   -99   -99   -99   -99   -99 -99
+ 5 90130 FE001 AP002     5  33.4     0     0     0     0   -99 -99
+ 6 90100 FE202 AP002    10    30     0     0     0     0   -99 -99
+ 7 90100 FE001 AP002    10    30     0     0     0     0   -99 -99
+ 7 90100 FE005 AP002    10    30     0     0     0     0   -99 -99
+ 8 90100 FE201 AP002    10    30     0     0     0     0   -99 -99
+ 9 90100 FE001 AP005    10    30     0     0     0     0   -99 -99
+
+*RESIDUES AND ORGANIC FERTILIZER
+@R RDATE  RCOD  RAMT  RESN  RESP  RESK  RINP  RDEP  RMET RENAME
+ 1 90095 RE001  1000   1.0   -99   -99   100    15   -99 -99
+ 2 90095 RE003  2000   -99   -99   -99    50    10   -99 -99
+ 2 90100 RE001   500   0.8   -99   -99   -99    20   -99 -99
+
+*SIMULATION CONTROLS
+@N GENERAL     NYERS NREPS START SDATE RSEED SNAME.................... SMODEL
+ 1 GE              1     1     S 90090  2150 N TEST
+@N OPTIONS     WATER NITRO SYMBI PHOSP POTAS DISES  CHEM  TILL   CO2
+ 1 OP              Y     Y     N     N     N     N     N     N     M
+@N METHODS     WTHER INCON LIGHT EVAPO INFIL PHOTO HYDRO NSWIT MESOM MESEV MESOL
+ 1 ME              M     M     E     R     S     R     R     1     G     R     3
+@N MANAGEMENT  PLANT IRRIG FERTI RESID HARVS
+ 1 MA              R     N     R     N     M
+
+@N GENERAL     NYERS NREPS START SDATE RSEED SNAME.................... SMODEL
+ 2 GE              1     1     S 90090  2150 N TEST RESIDUE
+@N OPTIONS     WATER NITRO SYMBI PHOSP POTAS DISES  CHEM  TILL   CO2
+ 2 OP              Y     Y     N     N     N     N     N     N     M
+@N METHODS     WTHER INCON LIGHT EVAPO INFIL PHOTO HYDRO NSWIT MESOM MESEV MESOL
+ 2 ME              M     M     E     R     S     R     R     1     G     R     3
+@N MANAGEMENT  PLANT IRRIG FERTI RESID HARVS
+ 2 MA              R     N     R     R     M

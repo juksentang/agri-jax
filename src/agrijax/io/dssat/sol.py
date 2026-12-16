@@ -63,6 +63,11 @@ class SoilProfile:
     layers: pd.DataFrame = field(default_factory=pd.DataFrame)
     #: column groups of the layer tables in file order (each starts with ``SLB``)
     layer_groups: list[list[str]] = field(default_factory=list)
+    #: ``read_sol(..., dssat_spans=True)`` only: per layer column, the layers (0-based) whose
+    #: list-directed ``READ`` fails (an empty field or an item that is not a number); ``IPSOIL_Inp``
+    #: then keeps the value it held, except for ``SADC``, where a failed read sets every layer's
+    #: ``ADCOEF`` to ``-99`` (``InputModule/IPSOIL_Inp.for:415-419``)
+    unread: dict[str, list[int]] = field(default_factory=dict)
 
     @property
     def n_layers(self) -> int:
@@ -235,6 +240,11 @@ def read_sol(path: str | Path, *, dssat_spans: bool = False) -> dict[str, SoilPr
                 else:
                     prof.surface = _record(toks, data_lines[0])
             elif names and names[0] == "SLB" and rows:
+                if use_spans:
+                    for k, name in enumerate(names[1:], start=1):
+                        bad = [r for r, row in enumerate(rows) if row[k] == "" and name != "SLMH"]
+                        if bad and name not in prof.unread:
+                            prof.unread[name] = bad
                 df = frame_from_rows(names, rows, missing_to_nan=True)
                 for c in df.columns:
                     if df[c].dtype.kind in "iu":

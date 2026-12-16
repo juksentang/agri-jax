@@ -1,0 +1,22 @@
+*SOILS: synthetic soil profiles without organic carbon, for SOILDYN's texture estimate
+
+*NT00000004 TEST        SL     100 synthetic, no SLOC column, valid and invalid textures
+@SITE        COUNTRY          LAT     LONG SCS FAMILY
+ Nowhere     Test        0.000    0.000 synthetic
+@ SCOM  SALB  SLU1  SLDR  SLRO  SLNF  SLPF  SMHB  SMPX  SMKE
+    BN  0.13   6.0  0.50  70.0  1.00  1.00 IB001 IB001 IB001
+@  SLB  SLMH  SLLL  SDUL  SSAT  SRGF  SSKS  SBDM  SLCL  SLSI  SLCF  SLNI  SLHW  SLHB  SCEC  SADC
+     5   -99 0.100 0.250 0.400 1.000  1.00  1.30  20.0  30.0   0.0  0.12   6.5   -99  12.0  0.50
+    15   -99 0.100 0.250 0.400 0.900  1.00  1.30   -99  40.0   0.0  0.08   6.5   -99  12.0  0.20
+    30   -99 0.110 0.260 0.410 0.700  1.00  1.40  60.0  50.0   0.0  0.05   6.6   -99  12.0  0.20
+    60   -99 0.120 0.270 0.420 0.500  1.00  1.50  85.0   -99   0.0  0.03   6.7   -99  25.0  0.30
+   100   -99 0.130 0.280 0.430 0.300  1.00  1.55   -99  80.0   0.0  0.02   6.8   -99  30.5  1.00
+
+*NT00000005 TEST        SL      60 synthetic, no SLOC, SLCL and SLSI columns
+@SITE        COUNTRY          LAT     LONG SCS FAMILY
+ Nowhere     Test        0.000    0.000 synthetic
+@ SCOM  SALB  SLU1  SLDR  SLRO  SLNF  SLPF  SMHB  SMPX  SMKE
+    BN  0.13   6.0  0.50  70.0  1.00  1.00 IB001 IB001 IB001
+@  SLB  SLMH  SLLL  SDUL  SSAT  SRGF  SSKS  SBDM  SLCF  SLNI  SLHW  SLHB  SCEC
+    20   -99 0.100 0.250 0.400 1.000  1.00  1.25   0.0  0.10   7.5   -99  10.0
+    60   -99 0.100 0.250 0.400 0.500  1.00  1.45   0.0  0.04   8.0   -99  14.0

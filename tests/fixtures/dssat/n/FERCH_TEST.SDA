@@ -1,0 +1,15 @@
+*Fertilizer properties lookup table (test subset)
+
+@VERSION
+ 4.8.6.0; test subset
+
+! Rows copied unchanged from DSSAT-CSM v4.8.6.0 Data/StandardData/FERCH048.SDA (BSD-3-Clause, see README.md)
+
+@CDE  Description                             NO3%  NH4% Urea% UIEFF UIDUR NIEFF NIDUR NRL50 NRFNC NSIGK FertN FertP FertK FertS FerMg FerCa FertB FerZn FerMn FerFe Form         Notes
+FE001 Ammonium nitrate                          50    50     0     0     0     0     0     0     0     0    34     0     0     0     0     0     0     0     0     0 dry          N range 33-34%
+FE004 Anhydrous ammonia                          0   100     0     0     0     0     0     0     0     0    80     0     0     0     0     0     0     0     0     0 liquid       N range 60-83%
+FE005 Urea                                       0     0   100     0     0     0     0     0     0     0  46.4     0     0     0     0     0     0     0     0     0 dry          
+FE027 NPK - ammonium nitrate                    50    50     0     0     0     0     0     0     0     0   var   var   var     0     0     0     0     0     0     0 
+FE201 ESN                                        0     0   100     0     0     0     0    50  LIN           30     0     0     0     0     0     0     0     0     0 
+FE202 NBTPT                                      0     0   100    50    25     0     0     0                46     0     0     0     0     0     0     0     0     0 
+FE203 DCD (dicyandiamide)                        0     0   100     0     0    50    30     0                46     0     0     0     0     0     0     0     0     0 

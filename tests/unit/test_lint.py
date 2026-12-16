@@ -846,16 +846,21 @@ def test_aj009_to_aj011_on_the_package() -> None:
     """The tree has no AJ009 finding but the numerical-settings registry and the Richards integrator
     registry (``soil_water/integrator.py`` ``INTEGRATORS``; a registry outside core, to move to core
     with the settings registry) and no AJ010; the AJ011 findings are exactly the soil-water
-    processes' root water uptake read from the forcing."""
+    processes' root water uptake read from the forcing (known), each pinned by its (directory, file,
+    message) so that a finding in any other file or directory fails: the soil-nitrogen processes
+    read their day soil and canopy from the ports and their KG2PPM from their own state."""
     src = Path(lint.__file__).resolve().parents[1]
     found = [f for f in lint.lint_paths([src]) if f.rule in ("AJ009", "AJ010", "AJ011")]
-    by_rule = {
-        r: sorted({Path(f.path).name for f in found if f.rule == r}) for r in ("AJ009", "AJ010", "AJ011")
+    by_rule = {r: sorted({Path(f.path).name for f in found if f.rule == r}) for r in ("AJ009", "AJ010")}
+    assert by_rule == {"AJ009": ["coefficients.py", "integrator.py"], "AJ010": []}
+    aj011 = {
+        (Path(f.path).parent.name, Path(f.path).name, f.message.rsplit(": ", 1)[1].split(";")[0])
+        for f in found
+        if f.rule == "AJ011"
     }
-    assert by_rule == {
-        "AJ009": ["coefficients.py", "integrator.py"],
-        "AJ010": [],
-        "AJ011": ["richards.py"],
+    assert aj011 == {
+        ("soil_water", "richards.py", "richards_redistribution reads forcing_t.evaporation"),
+        ("soil_water", "richards.py", "richards_redistribution reads forcing_t.uptake"),
     }
 
 

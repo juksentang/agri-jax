@@ -369,20 +369,36 @@ def extinction_kep(kcan: float, c: ManagementInputCoefficients = DSSAT_MANAGEMEN
 
 # ------------------------------------------------------------------------ scope
 def unsupported_features(
-    x: Mapping[str, Any], trno: int, c: ManagementInputCoefficients = DSSAT_MANAGEMENT_INPUT
+    x: Mapping[str, Any],
+    trno: int,
+    c: ManagementInputCoefficients = DSSAT_MANAGEMENT_INPUT,
+    *,
+    nitrogen: str = "off",
+    fertilizer_materials: Mapping[int, Any] | None = None,
+    crops: tuple[str, ...] = (MAIZE_CROP,),
 ) -> list[str]:
     """Host-side: what of treatment ``trno`` the native inputs do not reproduce (empty: supported).
 
-    Each entry names the FileX feature and the DSSAT process it needs."""
+    Each entry names the FileX feature and the DSSAT process it needs. ``nitrogen="ceres"`` adds what
+    the nitrogen inputs do not reproduce of the fertiliser
+    (:func:`agrijax.io.dssat.native_n.unsupported_n_features`, with ``fertilizer_materials`` of
+    :func:`~agrijax.io.dssat.native_n.read_fertilizer_materials`); an initial surface residue left on
+    the surface stays refused (the mulch is not ported), and so do applied residues: with
+    ``nitrogen="ceres"`` as :func:`~agrijax.io.dssat.native_n.residue_refusals` says (a surface share
+    always, a fully incorporated application not: ``OM_Place`` is validated for it). ``crops`` are the
+    FileX crop codes the caller builds (default maize): a treatment of another crop is refused."""
+    if nitrogen not in ("off", "ceres"):
+        raise ValueError(f"nitrogen={nitrogen!r}: 'off' or 'ceres'")
     tr = treatment_levels(x, trno)
     sw = switches(x, trno)
     out: list[str] = []
     cu = x.get("CULTIVARS", {}).get(int(tr.get("CU", 0) or 0), {})
     crop = str(cu.get("CR", "") or "").strip().upper()
-    if crop and crop != MAIZE_CROP:
-        out.append(
-            f"crop CR = {crop}: unsupported crop (only maize, CR = {MAIZE_CROP}, CERES-Maize, is implemented)"
-        )
+    if crop and crop not in crops:
+        only = f"only maize, CR = {MAIZE_CROP}, CERES-Maize, is implemented"
+        if crops != (MAIZE_CROP,):
+            only = f"this reader builds CR = {', '.join(crops)}"
+        out.append(f"crop CR = {crop}: unsupported crop ({only})")
     if sw.water != "Y":
         out.append("WATER != Y: the free run simulates the soil water")
     if sw.wther != "M":
@@ -411,7 +427,14 @@ def unsupported_features(
     if int(tr.get("MT", 0) or 0) > 0 and sw.till in ("Y", "R"):
         out.append("tillage (MT level; SOILDYN TillEvent soil changes) not implemented")
     if int(tr.get("MR", 0) or 0) > 0 and sw.resid != "N":
-        out.append("organic residue applications (MR level; SoilOrg residue, mulch, SOILDYN) not implemented")
+        if nitrogen == "ceres":
+            from .native_n import residue_refusals
+
+            out.extend(residue_refusals(x, trno))
+        else:
+            out.append(
+                "organic residue applications (MR level; SoilOrg residue, mulch, SOILDYN) not implemented"
+            )
     ic_lev = int(tr.get("IC", 0) or 0)
     ic = x.get("INITIAL CONDITIONS", {}).get(ic_lev, {}) if ic_lev else {}
     if ic:
@@ -435,4 +458,10 @@ def unsupported_features(
     if not _missing(fl.get("FLDD")) and _num(fl.get("FLDD")) > 0:
         # TILEDRAIN.for 72-81: a positive tile depth puts a drain in the profile
         out.append("tile drainage (FLDD > 0; TILEDRAIN) not implemented")
+    if nitrogen == "ceres":
+        from .native_n import unsupported_n_features
+
+        if fertilizer_materials is None:
+            raise ValueError("nitrogen='ceres' needs the fertiliser materials of FERCH048.SDA")
+        out += unsupported_n_features(x, trno, fertilizer_materials)
     return out

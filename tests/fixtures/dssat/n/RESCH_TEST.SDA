@@ -1,0 +1,13 @@
+*Residue characteristics (synthetic test file)
+
+@VERSION
+  4.8.6.0; synthetic
+
+! A synthetic file in the RESCH048.SDA layout (IPSOIL.for format); the values are made up.
+*CHARACTERISTICS
+@RETYP CR      AM  WATFAC  EXTFAC   PSLIG   SCN   SCP   PRLIG   RCN   RCP Description
+ RE101 --      40     3.0    0.70    0.12  1.30  0.20    0.25  0.80  0.10 first row
+ RE201 ZZ      25     3.2    0.75    0.08  1.20  0.30     -99   -99  0.05 lignin and N missing in the roots
+ RE301 XX  0.0003     4.0    0.60    0.10  1.00  0.10    0.15  0.70  0.04 cover in ha kg-1
+ RE401 YY  bad row    4.0    0.60    0.10  1.00  0.10    0.15  0.70  0.04 does not read
+ RE501 ZZ      99     9.9    0.99    0.99  9.90  0.99    0.99  0.99  0.99 second ZZ row, never found
