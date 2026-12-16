@@ -1,0 +1,5 @@
+*SYNTHETIC PEST COEFFICIENTS: NTST9101
+
+01 PLAD  % leaf area dest.    3 LAD   1.00000000     0.0000    %/day
+02 PLMD  % leaf mass dest.    3 LMD   1.00000000     0.0000    %/day
+03 NWPD  #. plants dest.      1 WPDM  1.00000000     0.0000    #/m2/day
