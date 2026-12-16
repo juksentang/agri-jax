@@ -6,7 +6,7 @@
 
 Every process is a pure function, so a season can be run for 10⁵ parameter sets in one `vmap` and differentiated with `jax.grad`. The models read the DSSAT and RZWQM parameter files that agronomists already have.
 
-> **Status.** The DSSAT-CSM v4.8.6 daily model (multi-layer tipping-bucket soil water, SPAM evapotranspiration, root water uptake, CERES-Maize; nitrogen off) runs whole seasons free and is compared with `dscsm048` on 65 seasons. A Richards soil-water solver (implicit mixed form, modified Brooks–Corey curves) is a separate module, compared with RZWQM2 outputs. `agrijax.calib.calibrate` fits CERES-Maize cultivar coefficients in one call and writes them back as a DSSAT `.CUL` row. The PyPI package (`agrijax`) is a name-reserving placeholder.
+> **Status.** The DSSAT-CSM v4.8.6 daily model (multi-layer tipping-bucket soil water, SPAM evapotranspiration, root water uptake, CERES-Maize) runs whole seasons free and is compared with `dscsm048` on 65 seasons with nitrogen off and, with nitrogen on (CERES soil organic matter and inorganic nitrogen, soil temperature, CERES-Maize plant nitrogen), on 43 seasons. A Richards soil-water solver (implicit mixed form, modified Brooks–Corey curves) is a separate module, compared with RZWQM2 outputs. `agrijax.calib.calibrate` fits CERES-Maize cultivar coefficients in one call and writes them back as a DSSAT `.CUL` row. The PyPI package (`agrijax`) is a name-reserving placeholder.
 
 ## Quick start
 
@@ -29,6 +29,7 @@ scen = exp.scenarios(treatment=4, years=range(1978, 1988), sowing_shift=[-14, 0,
 batch = scen.run({"G2": [800.0, 900.0, 1000.0]})   # every cultivar sample on all 30 scenarios, one batched call
 g = exp.gradient(treatment=4, outputs=["HWAM"], params=["G2", "G3"])   # derivatives, each with a trust label
 salus = exp.run(treatment=4, soil_evaporation="salus")                 # a validated alternative process
+n_on = exp.run(treatment=1, nitrogen="ceres")                          # nitrogen on (see Validation, Limitations)
 with aj.options(precision="float32", device="gpu"):                    # opt-in; your JAX settings are restored
     quick = scen.run({"G2": [800.0, 900.0, 1000.0]})
 res = aj.calibrate(exp, treatments=[4], holdout=[6])                   # cultivar calibration (joint CMA-ES)
@@ -48,7 +49,7 @@ All rows: nitrogen off, float64, compared with DSSAT-CSM v4.8.6.0 (`dscsm048`) o
 | Check | Result |
 |---|---|
 | 65 whole seasons run free (all modules of the day simulated; the surface mulch and the day's soil properties, which DSSAT updates upstream of the day, are inputs: constant in 56 runs, as in DSSAT, and DSSAT's own daily values in the 9 GHWA0401 runs; 58 DSSAT maize example treatments and CA-TPA (RZWQM2 scenario seasons); 11 138 days) | yield of the 59 seasons with grain: worst 1.5 % (BRPI0202 t04), median 4.0e-5 relative; the 6 growth-chamber seasons without grain give 0 as DSSAT does; emergence, silking and maturity dates equal in 65 of 65; growth stage and leaf number equal every day |
-| Daily series of the same runs against DSSAT output | LAI RMSE ≤ 0.0033 (example treatments) and ≤ 0.0061 (CA-TPA) m² m⁻²; biomass (CWAD) RMSE ≤ 0.34 % and ≤ 0.075 % of the season maximum; profile water RMSE ≤ 0.33 mm; end-of-day soil water (tipping bucket) in every layer ≤ 9.2e-5 and ≤ 9.4e-4 cm³ cm⁻³ from DSSAT's own values. The example treatments agree at DSSAT's print resolution; the CA-TPA seasons are 5 to 18 times above it in daily evapotranspiration and soil water |
+| Daily series of the same runs against DSSAT output | LAI RMSE ≤ 0.0033 (example treatments) and ≤ 0.0061 (CA-TPA) m² m⁻²; biomass (CWAD) RMSE ≤ 0.34 % and ≤ 0.075 % of the season maximum; profile water RMSE ≤ 0.33 mm; end-of-day soil water (tipping bucket) in every layer ≤ 9.0e-5 and ≤ 9.4e-4 cm³ cm⁻³ from DSSAT's own values. The example treatments agree at DSSAT's print resolution; the CA-TPA seasons are 5 to 18 times above it in daily evapotranspiration and soil water |
 | Daily water ledger of the same runs | residual ≤ 6.6e-14 mm on every day of every run |
 | XTRACT root uptake (58 runs, 10 050 days), PETPT potential ET and soil albedo (65 runs), one day at a time on the reference's own inputs | within 1.03, 4.7 and 4.5 units of REAL\*4 rounding; no day outside the test limit |
 | CERES-Maize alone, driven by the reference's soil water and transpiration (58 treatments) | daily LAI within 0.50 %, biomass 0.63 %, yield 0.030 %, stages equal every day |
@@ -57,6 +58,16 @@ All rows: nitrogen off, float64, compared with DSSAT-CSM v4.8.6.0 (`dscsm048`) o
 | ASCE reference ET, CA-TPA 2015 (one site-year) | RMSE < 1e-3 mm/d against the values RZWQM2 prints; against `pyet` < 1e-3 mm/d |
 
 Bit-for-bit reproducibility holds for a fixed program shape. On the CPU the same shapes and batch composition reproduce the acceptance report byte for byte; a different batch size or composition can change the last bits. On a whole H100, unrolled and looped layer recurrences give identical stage dates, soil water, runoff, drainage and yield, but last-bit differences in other outputs (17 of 65 seasons are bit-identical in every output). The tests are `tests/integration/test_day_dssat486_free.py` and `test_day_dssat486_free_gpu.py`; they compare against tables written by an instrumented DSSAT build, which are not distributed (the native-input test `tests/integration/test_dssat_free_inputs.py` checks that inputs built from DSSAT's files equal them).
+
+**With nitrogen on** (`exp.run(..., nitrogen="ceres")`, inputs from DSSAT's public files only; compared with `dscsm048` run with `NITRO = Y`; the 43 DSSAT maize example treatments of BRPI0202, FLSC8101, IBWA8301, IUAF9901, SIAZ9501, SIAZ9601 and UFGA8201; float64; measured 2026-12-16):
+
+| Check | Result |
+|---|---|
+| 43 whole seasons run free, the soil's bulk density, water limits and ppm conversion held at the soil file's values (see Limitations) | yield within 2 % in 41 of 43 and within 0.1 % in 34 (median 7.3e-5 relative); FLSC8101 t02 3.1 %, SIAZ9501 t03 6.5 % with maturity one day early; emergence, silking and maturity dates equal in 42 of 43; seasonal nitrogen uptake within 1.3 kg N ha⁻¹ of DSSAT's except FLSC8101 t02 (3.8), nitrogen leached within 0.45 kg N ha⁻¹ (`Summary.OUT` prints whole kilograms); on the 34 treatments within 0.1 % in yield, the end-of-season uptake, tops, grain and soil mineral nitrogen within 0.5 kg N ha⁻¹ and the daily nitrogen series (`NSTD`, `NUPC`, `CNAD`, `GNAD`, `NIAD`, `NLCC`) within 1.6 print units |
+| The same seasons with DSSAT's own daily soil properties put in (tables of an instrumented DSSAT build, not distributed) | yield within 2.7e-4 relative and the three dates equal in 43 of 43 |
+| Daily nitrogen ledger of the same seasons, both soil forms (inorganic, organic and plant nitrogen with fertiliser, residue and seed inputs and gaseous and leaching losses) | residual ≤ 1.6e-11 kg N ha⁻¹ on every day of every run |
+
+The test is `tests/integration/test_facade_nitrogen.py`; the second row is `tests/integration/test_day_dssat486_n_free.py`.
 
 ## Speed
 
@@ -117,7 +128,8 @@ PCSE (WOFOST in Python) has run-time variable ownership and per-module forced-st
 
 ## Limitations
 
-- Maize only (CERES-Maize), nitrogen off. `calibrate` refuses treatments where nitrogen changes DSSAT's yield by more than 5 %.
+- Maize only (CERES-Maize). Nitrogen is off unless asked: `nitrogen="ceres"` turns it on in `exp.run`, `exp.scenarios` and `exp.run_batch` (a batch returns yield and dates only; the nitrogen series and end values come from `exp.run`). With nitrogen on, the soil's bulk density, water limits and ppm conversion stay at the soil file's values, while DSSAT moves them every day with the soil organic matter (`SOILDYN`), which Agri-JAX does not simulate yet. On the 43 measured treatments this leaves two yields more than 2 % from DSSAT's, FLSC8101 t02 (3.1 %) and SIAZ9501 t03 (6.5 %, maturity one day early); every such run warns with these figures. Gradients, float32 and the soil evaporation swap are refused with nitrogen on, and seasons outside the 43 measured treatments are not validated.
+- `calibrate` runs with nitrogen off and refuses treatments where nitrogen changes DSSAT's yield by more than 5 %; `calibrate(nitrogen="ceres")` needs DSSAT's daily soil properties from an instrumented build, which are not distributed, and is refused without them.
 - Inputs are built from DSSAT's files for treatments whose options Agri-JAX implements (50 of the 65 validation runs); automatic irrigation, the CENTURY organic matter with surface residue, tillage, tile drainage and a water table are refused. `calibrate` needs a measured nitrogen effect, so it runs on the DSSAT v4.8.6 maize example treatments only.
 - Tile drainage exists as a framework only. The Richards solver is not coupled to the crop; the 24×3 grid misses 0.05 cm in four of nine CA-TPA years, and on eight other RZWQM2 scenarios the 96×8 grid is within 0.05 cm in 18 of 82 site-years.
 - Bit-for-bit reproducibility holds for a fixed program shape (see Validation). float32 on the GPU is not bit-identical to the CPU, and float32 is measured for forward runs only.
