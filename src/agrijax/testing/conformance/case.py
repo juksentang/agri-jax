@@ -145,6 +145,13 @@ class ConformanceCase:
     binding_exact:
         The replay binding must equal the coupled one bit for bit (else within 4 ulp: the two
         programs are compiled separately and XLA may round a reduction differently).
+    binding_tol / binding_why:
+        ``(float64, float32)`` tolerances that replace the ulp criterion of the replay binding
+        against the coupled one (``binding_exact`` must be false), for a result that is a
+        cancelling difference: the compiler contracts a product and a sum into one fused
+        multiply-add in one program and not in the other, a rounding of the operand's magnitude
+        that is many ulp of the small result. The reason, with the measured differences, is
+        required.
     forcing_fields:
         The forcing fields the process reads (listed in its docstring); when given, every other
         forcing leaf is perturbed and the output must not change.
@@ -184,6 +191,8 @@ class ConformanceCase:
     transforms_tol: tuple[Tolerance, Tolerance] | None = None
     transforms_why: str = ""
     binding_exact: bool = True
+    binding_tol: tuple[Tolerance, Tolerance] | None = None
+    binding_why: str = ""
     forcing_fields: tuple[str, ...] = ()
     coefficient_sets: tuple[str, ...] | None = None
     exempt_checks: Mapping[str, str] = field(default_factory=dict)
@@ -205,6 +214,11 @@ class ConformanceCase:
             raise ValueError(f"{self.key}: slot_contract=None needs a reason (no_slot_contract)")
         if self.transforms_tol is not None and not self.transforms_why.strip():
             raise ValueError(f"{self.key}: transforms_tol needs a reason (transforms_why)")
+        if self.binding_tol is not None:
+            if not self.binding_why.strip():
+                raise ValueError(f"{self.key}: binding_tol needs a reason (binding_why)")
+            if self.binding_exact:
+                raise ValueError(f"{self.key}: binding_tol with binding_exact=True")
         for name, why in self.exempt_checks.items():
             if not str(why).strip():
                 raise ValueError(f"{self.key}: exemption of {name!r} without a reason")

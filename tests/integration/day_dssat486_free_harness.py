@@ -134,20 +134,21 @@ MIXED_PRECISION_FAILURES: frozenset[str] = frozenset(f"CTPA1501_t{k:02d}" for k 
 #: F8.3 or F7.2]; SoilWat.OUT SWTD [mm, printed to 1 mm: half-step 0.5] and the printed layer SW
 #: [cm3 cm-3, F8.3]; the end-of-day SW against the next day's SPAM entry dump (full precision). The
 #: M2 treatments sit at the print resolution; the CA-TPA seasons 5 to 18 times above it in EO, EOS,
-#: EP, ES and the end-of-day SW (their largest values: 2018 and 2020, t04 and t06).
+#: EP, ES and the end-of-day SW (their largest values: 2018 and 2020, t04 and t06). M2 EO, ES, EP and the
+#: two SW values re-measured when ROOTWU took the day's SOILPROP (only the SOILDYN-replay runs changed).
 SECONDARY_BOUNDS: dict[str, dict[str, tuple[float, float]]] = {
     "m2": {
         "lai_rmse": (0.00334, 0.005),
         "cwad_rmse_rel_to_max": (0.0034, 0.005),
-        "et.EO.max_abs": (0.000543, 0.00075),
+        "et.EO.max_abs": (0.000521, 0.00075),
         "et.EOS.max_abs": (0.000634, 0.001),
         "et.EOP.max_abs": (0.000572, 0.001),
-        "et.ES.max_abs": (0.000821, 0.0012),
-        "et.EP.max_abs": (0.00435, 0.0065),
+        "et.ES.max_abs": (0.000805, 0.0012),
+        "et.EP.max_abs": (0.00472, 0.0065),
         "et.EM.max_abs": (0.0005, 0.00075),
         "soil_water.SWTD.max_abs": (0.5, 0.75),
-        "soil_water.SW_layers_max_abs": (0.000576, 0.00075),
-        "dump.sw_end_of_day_max_abs": (0.000092, 0.00015),
+        "soil_water.SW_layers_max_abs": (0.000516, 0.00075),
+        "dump.sw_end_of_day_max_abs": (0.00009, 0.00015),
     },
     "catpa": {
         "lai_rmse": (0.00606, 0.009),

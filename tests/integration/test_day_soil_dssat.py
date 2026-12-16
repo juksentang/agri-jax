@@ -18,7 +18,7 @@ half of each box), rounded to the precision ``DSSAT48.INP`` prints, and written 
   weight within 2 % of ``HWAM``, the emergence, silking and maturity days of ``Summary.OUT``, and the
   layer soil water of ``SoilWat.OUT`` (printed to 0.001) within :data:`SW_HALF_STEP` on every
   layer-day: the print half-step 0.0005 plus the free run's measured end-of-day water difference
-  (``SECONDARY_BOUNDS["m2"]["dump.sw_end_of_day_max_abs"]``, 9.2e-5).
+  (``SECONDARY_BOUNDS["m2"]["dump.sw_end_of_day_max_abs"]``, 9.0e-5).
 
   **One named exception, recognised by its cause, not by the soil's index**: a soil may exceed
   :data:`SW_HALF_STEP` only if, at the start of its first layer-day beyond it (the end of the day

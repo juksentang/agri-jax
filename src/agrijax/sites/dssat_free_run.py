@@ -28,8 +28,8 @@ modules run. For one treatment ``<EXP>_t<NN>`` of a DSSAT maize experiment:
     mulch water, the day's ``RAIN``, ``TMAX``, ``IRRAMT``, the residue record replayed from the
     organic matter module and, where ``SOILDYN`` changes it, the day's ``SOILPROP``) and the
     ``SPAM`` entry table (``validation/aj_det/tables/<key>_spam_in.npz``: the weather record
-    ``SPAM`` reads with the hourly mean ``TAVG``, ``SALB``, ``U``, the residue cover and
-    ``KSEVAP = KTRANS``).
+    ``SPAM`` reads with the hourly mean ``TAVG``, ``SALB``, ``U``, the residue cover and the
+    crop's ``KSEVAP`` and ``KTRANS``, each constant over the season).
 
 This is the ``free`` configuration of the free-run acceptance
 (``tests/integration/day_dssat486_free_harness.py``: REAL*4 soil values, the ``SOILDYN`` replay on for
@@ -39,6 +39,37 @@ forcing's soil water, ``EOP`` and ``TRWUP`` are NaN: the crop reads them from th
 
 With the tables, only treatments that have them can run free (:func:`missing_tables` lists what is
 missing). Everything here is host-side (NumPy, files); the trees it returns are JAX arrays.
+
+**The crop part.** What the free run takes from the crop model is one argument, a
+:class:`FreeRunCrop` (the crop record's :attr:`~agrijax.crops.CropModel.free_run_crop`;
+:data:`CERES_FREE_RUN` for maize, the default everywhere): the crop's parameters and forcing from a
+reference run or from the public files, its SPAM extinction coefficients, its morning state, its day
+and the season readout. The soil, weather and SPAM series, the simulation start, the harvest option,
+the data directory and the ``DSSAT48.INP`` rebuild are crop-neutral and take the crop part
+(:class:`CropPart`, or the :class:`FreeRunCrop`) as an argument:
+
+* :func:`native_soil_series` (filex, trno, days, inp, wth, soil_dirs, standard_data) and
+  :func:`table_series` (key, part, data): the soil / soil-water part of :class:`FreeRunInputs`, without
+  the crop's extinction coefficients (:func:`native_series` adds the CERES-Maize ones);
+* :func:`simulation_start` (x, trno, first_weather), :func:`harvest_option` (x, trno),
+  :func:`check_harvest` (key, harvest, summary, days), :func:`spam_extinction` (key, spam_in),
+  :func:`dssat_data_dir` (root), :func:`native_inp` (x, trno, soil_dirs, cul, first_weather, *, crop);
+* the maize-wired steps with the crop part as one argument (default :data:`CERES_FREE_RUN`):
+  :func:`reference_crop_part` (filex, trno, out, genotype, weather_dir, crop), :func:`crop_extension`
+  (fc, ext, days, lat, crop), :func:`season_model` (mesev, crop), :func:`dssat_free_inputs` (...,
+  crop) and :meth:`FreeRunInputs.state` through ``crop.initial_state``.
+
+These signatures are frozen: a crop's free-run builder imports them and supplies its own
+:class:`FreeRunCrop`.
+
+**Hourly weather (P16).** For a day that takes ``HMET``'s hourly weather
+(:mod:`agrijax.forcing.dssat_hourly`), the day's forcing holds the hourly weather itself under
+``"hourly"`` (P16 ``forcing.hourly``, the record :class:`~agrijax.iface.surface.DssatHourlyWeather`)
+and, under ``"hourly_inputs"``, :func:`hourly_entry`: the weather-independent geometry and the daily
+``PAR``, ``TDEW``, wind and dew-point source that give the hourly weather with the day's ``TMAX``,
+``TMIN``, ``SRAD``. :func:`reevaluate_hourly` (the crop part's :attr:`FreeRunCrop.hourly`) recomputes
+the hourly weather inside the traced program from the daily weather ``SPAM`` reads, so a perturbation
+of a day's weather (the facade's weather gradient) reaches the hourly drivers too.
 """
 
 from __future__ import annotations
@@ -56,26 +87,44 @@ import jax.numpy as jnp
 import numpy as np
 
 from agrijax.core.units import MM_PER_CM
+from agrijax.crops import MAIZE, CropModel
 
 __all__ = [
+    "CERES_FREE_RUN",
     "CULTIVAR_FIELDS",
     "DSW_TABLES",
     "FILEX_DATE_FIELDS",
+    "FREE_RUN_CROP",
+    "HOURLY",
+    "HOURLY_INPUTS",
     "SPAM_TABLES",
+    "CropPart",
+    "FreeRunCrop",
     "FreeRunInputs",
     "NativeInputError",
+    "check_harvest",
+    "crop_extension",
     "cultivar_batch_filex",
     "dssat_data_dir",
     "dssat_free_inputs",
     "free_run_inputs",
+    "harvest_option",
+    "hourly_entry",
     "missing_tables",
     "native_inp",
     "native_series",
+    "native_soil_series",
     "nitrogen_off_filex",
+    "reevaluate_hourly",
+    "reference_crop_part",
     "run_reference",
+    "season_model",
     "set_filex_cultivar",
     "shift_filex_dates",
+    "simulation_start",
+    "spam_extinction",
     "stack_trees",
+    "table_series",
     "treatment_key",
     "with_cultivar",
 ]
@@ -244,9 +293,9 @@ def cultivar_batch_filex(text: str, trno: int, cultivar_ids: Sequence[str]) -> s
 _MAX_LEVELS = 99
 
 
-def _batch_file(filex: str, trno: int | Sequence[int]) -> str:
+def _batch_file(filex: str, trno: int | Sequence[int], crop: CropModel = MAIZE) -> str:
     """A ``DSSBatch.v48`` running the treatments ``trno`` of ``filex`` once each."""
-    head = "$BATCH(MAIZE)\n!\n@FILEX" + " " * 88 + "TRTNO     RP     SQ     OP     CO\n"
+    head = f"$BATCH({crop.name.upper()})\n!\n@FILEX" + " " * 88 + "TRTNO     RP     SQ     OP     CO\n"
     trs = [trno] if isinstance(trno, int) else list(trno)
     return head + "".join(filex.ljust(92) + f"{int(t):7d}      1      0      0      0\n" for t in trs)
 
@@ -263,6 +312,7 @@ def run_reference(
     filex_edit: Callable[[str], str] | None = None,
     weather_dir: str | os.PathLike[str] | None = None,
     soil_dir: str | os.PathLike[str] | None = None,
+    crop: CropModel = MAIZE,
 ) -> Path:
     """Run treatment ``trno`` of the maize experiment ``filex`` (``<EXP>.MZX``) with ``dscsm048``,
     nitrogen off, as a one-treatment batch; returns the output directory (``*.OUT``,
@@ -276,7 +326,8 @@ def run_reference(
     ``filex_edit`` changes the FileX text last (e.g. :func:`shift_filex_dates`); the edited copy is
     ``dest/<EXP>.MZX``, the file to build the treatment's inputs from. A sequence ``trno`` runs those
     treatments in one batch. ``weather_dir`` / ``soil_dir`` hold the ``.WTH`` / ``.SOL`` files
-    (default the engine's ``example_data/Weather`` and ``example_data/Soil``).
+    (default the engine's ``example_data/Weather`` and ``example_data/Soil``). ``crop``: the crop record
+    of the experiment (its FileX extension and ``.CUL`` name; default maize).
     """
     from agrijax.port.run_fortran import DSSAT_ENGINE, run_dscsm
 
@@ -285,18 +336,19 @@ def run_reference(
     eng = Path(engine) if engine is not None else DSSAT_ENGINE
     d = Path(dest)
     d.mkdir(parents=True, exist_ok=True)
-    for f in src.parent.glob(exp + ".MZ*"):
+    ext = crop.filex[0]
+    for f in src.parent.glob(exp + ext[:3] + "*"):
         shutil.copy2(f, d / f.name)
-    x = d / f"{exp}.MZX"
+    x = d / f"{exp}{ext}"
     text = nitrogen_off_filex(x.read_text(errors="replace"), nitro="Y" if nitrogen else "N")
     if cultivar is not None:
         text = set_filex_cultivar(text, *cultivar)
     if filex_edit is not None:
         text = filex_edit(text)
     if cul_file is not None:
-        shutil.copy2(cul_file, d / "MZCER048.CUL")
+        shutil.copy2(cul_file, d / crop.cul)
     x.write_text(text)
-    (d / "DSSBatch.v48").write_text(_batch_file(f"{exp}.MZX", trno))
+    (d / "DSSBatch.v48").write_text(_batch_file(x.name, trno, crop))
     weather = Path(weather_dir) if weather_dir is not None else eng / "example_data" / "Weather"
     out = d / "out"
     run_dscsm(
@@ -350,11 +402,92 @@ def _pad(x: Any, n: int) -> np.ndarray:
     return a[idx]
 
 
+# ------------------------------------------------------------------------ the crop part
+@dataclass(frozen=True)
+class FreeRunCrop:
+    """What the free run of a treatment takes from the crop model (module docstring, **The crop
+    part**): one instance per crop, the crop record's :attr:`~agrijax.crops.CropModel.free_run_crop`
+    (:data:`CERES_FREE_RUN` for maize). Every field is a host-side function or value; the
+    crop-neutral builders call them and nothing else of the crop. The signatures are frozen.
+
+    * ``record``: the crop record (genotype file names, stage table, cultivar names, ``c4``);
+    * ``params_type``: the type of :attr:`FreeRunInputs.params_crop`, as ``"<module>.<class>"`` (read
+      by :meth:`params_class` only, so building the crop part imports no crop model);
+    * ``reference(filex, trno, out, genotype_dir, weather_dir) -> CropPart``: the crop's parameters and
+      forcing from a reference run's outputs ``out``;
+    * ``read_inp(path) -> dict``: what the crop reads from a ``DSSAT48.INP`` (``"cultivar"``, the
+      planting and the soil values ``ds``, ``ll``, ``dul``, ``sat``, ...);
+    * ``native_cultivar(cul, var) -> dict``: the cultivar row of the ``.CUL`` ``cul`` as the crop reads
+      it from ``DSSAT48.INP`` (``read_inp``'s ``"cultivar"``);
+    * ``native_params(inp, genotype_dir) -> params_type``: the crop's parameters from the ``read_inp``
+      dict (rebuilt by :func:`native_inp`) and the ``.ECO`` / ``.SPE`` of ``genotype_dir``;
+    * ``extinction(inp, genotype_dir) -> (KSEVAP, KTRANS)``: the coefficients the crop hands ``SPAM``
+      (natively; the tables carry their own, :func:`spam_extinction`);
+    * ``weather_forcing(series, days, lat, nl) -> forcing``: the crop forcing of ``days`` from the
+      soil / weather ``series`` of :func:`native_soil_series` (``tmax_w``, ``tmin_w``, ``srad``,
+      ``co2`` ...), as the reference run's ``Weather.OUT`` prints it;
+    * ``extension(fc, ext, days, lat) -> forcing``: the crop forcing of the extension days ``days``
+      after the reference season's ``fc``;
+    * ``forcing(base, fc) -> dict``: the day's forcing from the crop-neutral entries ``base``
+      (``"soil"``, ``"spam"``) and the crop forcing ``fc`` padded to the run's length;
+    * ``day_params(site, params_crop, *, ksevap, ktrans, soil_values, c4) -> dict``: the day's params;
+    * ``initial_state(params, soil) -> dict``: the morning state from the day's params and the
+      crop-neutral parts ``soil`` (:meth:`FreeRunInputs.soil_state`);
+    * ``model(mesev) -> model``: the compiled day with the season's daily outputs (cached);
+      ``build_model(mesev) -> model``: the same, built anew (for runs under other execution options,
+      :func:`agrijax.facade_execution.simulate`);
+    * ``published(params_crop) -> {name: value}``: the cultivar coefficients the run read (names and
+      order of ``record.cultivar``); ``with_cultivar(params, values) -> params``: the day's params with
+      cultivar coefficients replaced;
+    * ``unsupported(x, trno) -> [feature]``: the FileX features of treatment ``trno`` the DSSAT-free
+      inputs refuse (:class:`NativeInputError`);
+    * ``stage_output``: the daily output of the stage codes of ``record.stage_table``;
+      ``end_values``: ``Summary.OUT`` name -> daily output read on the season's last day (``HWAM``,
+      ``CWAM``, ``H#AM``);
+    * ``hourly``: ``None``, or for a day that takes the hourly weather (P16 ``forcing.hourly``) the
+      function ``hourly(forcing_t) -> forcing_t`` that re-evaluates the hourly drivers of one day's
+      forcing from its daily weather (the facade's weather gradient applies it after perturbing the
+      daily weather, :mod:`agrijax.facade_weather`);
+    * ``window_days``: the days simulated from the simulation start to find the season's end when the
+      caller of :func:`dssat_free_inputs` gives none (``None``: :data:`SEASON_WINDOW`, the maize
+      value); a crop whose seasons are longer sets its own."""
+
+    record: CropModel
+    params_type: str
+    reference: Callable[[Path, int, Path, Path, Path], CropPart]
+    read_inp: Callable[[Path], dict[str, Any]]
+    native_cultivar: Callable[[Path, str], dict[str, Any]]
+    native_params: Callable[[Mapping[str, Any], Path], Any]
+    extinction: Callable[[Mapping[str, Any], Path], tuple[float, float]]
+    weather_forcing: Callable[[Mapping[str, np.ndarray], np.ndarray, float, int], Any]
+    extension: Callable[[Any, Mapping[str, np.ndarray], Sequence[int], float], Any]
+    forcing: Callable[[dict[str, Any], Any], dict[str, Any]]
+    day_params: Callable[..., dict[str, Any]]
+    initial_state: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
+    model: Callable[[str], Any]
+    build_model: Callable[[str], Any]
+    published: Callable[[Any], dict[str, float]]
+    with_cultivar: Callable[[dict[str, Any], Mapping[str, float]], dict[str, Any]]
+    unsupported: Callable[[Mapping[str, Any], int], list[str]]
+    stage_output: str
+    end_values: Mapping[str, str]
+    hourly: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    window_days: int | None = None
+
+    def params_class(self) -> type:
+        """The class named by :attr:`params_type`."""
+        import importlib
+
+        module, _, name = self.params_type.rpartition(".")
+        return getattr(importlib.import_module(module), name)
+
+
 # ------------------------------------------------------------------------ one treatment
 @dataclass
 class FreeRunInputs:
     """Host-side inputs of one treatment's free run (build the trees with :meth:`params`,
-    :meth:`forcing`, :meth:`state`)."""
+    :meth:`forcing`, :meth:`state`). :attr:`params_crop` and :attr:`forcing_crop` are the crop
+    part's (``crop.params_type``; CERES-Maize's ``CeresMaizeParams`` and ``CeresReplayForcing``)."""
 
     key: str
     exp: str
@@ -386,6 +519,35 @@ class FreeRunInputs:
     #: season then ends on the harvest day), any other option is read as "not at maturity" (the
     #: reference run's own harvest day ends the season)
     harvest: str = "M"
+    #: SPAM's ``KTRANS`` (``None``: :attr:`ksevap`, CERES-Maize's ``KSEVAP = KTRANS = KEP``); a crop
+    #: may hand SPAM two coefficients (CROPGRO: ``KSEVAP = -99``, the old ``PSE`` form, and
+    #: ``KTRANS = KEP`` of the species file, ``CROPGRO.for:246-247``); the builders take both from the
+    #: crop part (:attr:`FreeRunCrop.extinction`, or the ``SPAM`` entry table)
+    ktrans: float | None = None
+    #: the C4 curve of ``TRATIO`` (``TRANS.for:241-250``: ``MZ, ML, SG, SC, SW, BM, BH, BR, NP, SI``);
+    #: ``False`` for a C3 crop; ``None``: the crop record's :attr:`~agrijax.crops.CropModel.c4`
+    c4: bool | None = None
+    #: the crop part (:class:`FreeRunCrop`; ``None``: :data:`CERES_FREE_RUN`, maize)
+    crop: FreeRunCrop | None = None
+
+    def __post_init__(self) -> None:
+        if self.crop is None:
+            self.crop = CERES_FREE_RUN
+        if self.ktrans is None:
+            self.ktrans = self.ksevap
+        if self.c4 is None:
+            self.c4 = self.crop.record.c4
+
+    @property
+    def part(self) -> FreeRunCrop:
+        """The crop part (:attr:`crop`, resolved)."""
+        assert self.crop is not None
+        return self.crop
+
+    @property
+    def record(self) -> CropModel:
+        """The crop record of the treatment (:attr:`FreeRunCrop.record`)."""
+        return self.part.record
 
     def last_real_day(self, pad_days: int = 0) -> int:
         """The last day index a readout may use (the season readout of
@@ -411,23 +573,29 @@ class FreeRunInputs:
         return int(self.days.shape[0])
 
     def published(self) -> dict[str, float]:
-        """The cultivar coefficients the reference run read (``DSSAT48.INP``)."""
-        c = self.params_crop.cultivar
-        return {n: float(np.asarray(getattr(c, n.lower()))) for n in ("P1", "P2", "P5", "G2", "G3", "PHINT")}
+        """The cultivar coefficients the reference run read (``DSSAT48.INP``; the crop part's
+        :attr:`FreeRunCrop.published`, in the record's :attr:`~agrijax.crops.CropModel.cultivar` order)."""
+        return self.part.published(self.params_crop)
 
     def params(self) -> dict[str, Any]:
-        """The day's global params (:func:`agrijax.models.day_dssat486.day_params`)."""
-        from agrijax.models.day_dssat486 import day_params
-
-        return day_params(
-            self.site, self.params_crop, ksevap=self.ksevap, ktrans=self.ksevap, soil_values=SOIL_VALUES
+        """The day's global params (the crop part's :attr:`FreeRunCrop.day_params`;
+        :func:`agrijax.models.day_dssat486.day_params` for maize)."""
+        return self.part.day_params(
+            self.site,
+            self.params_crop,
+            ksevap=self.ksevap,
+            ktrans=self.ksevap if self.ktrans is None else self.ktrans,
+            soil_values=SOIL_VALUES,
+            c4=bool(self.c4),
         )
 
     def forcing(self, n: int | None = None) -> dict[str, Any]:
         """The day's global forcing over ``n`` days (default the season): after the reference season
         the real days of :attr:`extension` (native inputs with ``extend_days``), then the last day
         repeated with rain and irrigation 0 (padding: it only brings the runs of a batch group to one
-        length; the season readout never reads it, :meth:`last_real_day`)."""
+        length; the season readout never reads it, :meth:`last_real_day`). The crop's entries are the
+        crop part's (:attr:`FreeRunCrop.forcing`: CERES-Maize's crop forcing with the soil water,
+        ``EOP`` and ``TRWUP`` of the day's own modules)."""
         from agrijax.models.day_dssat486 import dssat_soil_values
         from agrijax.processes.pet.spam_dssat import SpamWeather
         from agrijax.processes.soil_water.bucket import BucketForcing, BucketSoil, MulchForcing
@@ -485,26 +653,30 @@ class FreeRunInputs:
             tmin=j(s["tmin_w"]),
         )
         fc = jax.tree.map(lambda x: jnp.asarray(_pad(np.asarray(x), n)), crop)
-        fc = fc.replace(
-            sw=jnp.full_like(fc.sw, jnp.nan),
-            eop=jnp.full_like(fc.eop, jnp.nan),
-            trwup=jnp.full_like(fc.trwup, jnp.nan),
-        )
-        return {
-            "crop": fc,
+        base = {
             "soil": bf,
             "spam": {"weather": weather, "mulch_am": j(s["mulch_am"]), "mulch_extfac": j(s["mulch_extfac"])},
         }
+        return self.part.forcing(base, fc)
 
     def state(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        """The morning state of the first day (:func:`agrijax.models.day_dssat486.initial_state`)."""
-        from agrijax.models.day_dssat486 import dssat_soil_values, initial_state
-        from agrijax.processes.crop.ceres_maize import CeresMaizeState
+        """The morning state of the first day: the soil parts of :meth:`soil_state` and the crop
+        part's :attr:`FreeRunCrop.initial_state` (:func:`agrijax.models.day_dssat486.initial_state`
+        with CERES-Maize's morning state for maize)."""
+        p = self.params() if params is None else params
+        return self.part.initial_state(p, self.soil_state(p))
+
+    def soil_state(self, params: dict[str, Any]) -> dict[str, Any]:
+        """The crop-neutral parts of the morning state, as keyword arguments of
+        :func:`agrijax.models.day_dssat486.initial_state`: ``bucket``, ``soil_evap``, ``rootwu``,
+        ``salb`` and ``storage0`` (from :attr:`sw0`, :attr:`snow0`, :attr:`mulch0`,
+        :attr:`mulch_evap0` and the day's ``params``)."""
+        from agrijax.models.day_dssat486 import dssat_soil_values
         from agrijax.processes.soil_water.bucket import BucketState
         from agrijax.processes.soil_water.bucket_evap import SoilEvapState
         from agrijax.processes.water_supply import RootwuState
 
-        p = self.params() if params is None else params
+        p = params
         sw0 = jnp.asarray(dssat_soil_values(self.sw0, SOIL_VALUES))
         b = BucketState.initial(
             sw0, snow=self.snow0, mulch_wat=self.mulch0, mulch_evap_prev=self.mulch_evap0, dtype=jnp.float64
@@ -512,14 +684,13 @@ class FreeRunInputs:
         soil = p["soil"].soil
         se = SoilEvapState.initial(sw0, soil.dlayr, soil.ds, soil.dul, soil.ll, p["evap"].u)
         storage0 = jnp.sum(sw0 * soil.dlayr) + (self.snow0 + self.mulch0) / MM_PER_CM
-        return initial_state(
-            bucket=b,
-            soil_evap=se,
-            crop=CeresMaizeState.initial(p["crop"], 1),
-            rootwu=RootwuState.initial(1, self.nl, jnp.float64),
-            salb=p["albedo"].salb,
-            storage0=storage0,
-        )
+        return {
+            "bucket": b,
+            "soil_evap": se,
+            "rootwu": RootwuState.initial(1, self.nl, jnp.float64),
+            "salb": p["albedo"].salb,
+            "storage0": storage0,
+        }
 
     def simulate(
         self, cultivar: Mapping[str, float] | None = None, *, pad_days: int = 0
@@ -529,8 +700,9 @@ class FreeRunInputs:
         :func:`agrijax.models.day_dssat486.day_outputs` and ``mdate``) as NumPy arrays ``[days, ...]``
         (crop outputs ``[days, 1]``, the soil water ``[days, layers]``).
 
-        ``cultivar`` replaces ``MZCER048.CUL`` coefficients (``{"P1": ..., "G2": ...}``,
-        :func:`with_cultivar`); the morning state is the published cultivar's, as in
+        ``cultivar`` replaces ``MZCER048.CUL`` coefficients (``{"P1": ..., "G2": ...}``; the crop part's
+        :attr:`FreeRunCrop.with_cultivar`, :func:`with_cultivar` for maize); the morning state is the
+        published cultivar's, as in
         :class:`agrijax.calib.dssat_day.DaySimulator`. Needs ``jax_enable_x64`` (the day is validated
         in float64)."""
         from agrijax.core.runtime import run_sites
@@ -538,10 +710,10 @@ class FreeRunInputs:
         if not jax.config.jax_enable_x64:
             raise RuntimeError("the DSSAT day runs in float64: jax.config.update('jax_enable_x64', True)")
         p0 = self.params()
-        p = with_cultivar(p0, cultivar) if cultivar else p0
+        p = self.part.with_cultivar(p0, cultivar) if cultivar else p0
         n = self.n_days + int(pad_days)
         out = run_sites(  # the cached model: its compiled runner is reused for the same shapes
-            _season_model(self.mesev),
+            self.part.model(self.mesev),
             stack_trees([p]),
             stack_trees([self.forcing(n)]),
             stack_trees([self.state(p0)]),
@@ -601,8 +773,12 @@ class NativeInputError(NotImplementedError):
 
 
 @dataclass
-class _CropPart:
-    """What both sources take from the reference run: CERES-Maize's parameters and forcing."""
+class CropPart:
+    """What both sources take from the reference run (:func:`reference_crop_part`): the crop's
+    parameters and forcing (CERES-Maize's for maize), the reference ``Summary.OUT`` row and its values,
+    the simulated days, the weather file and the ``DSSAT48.INP`` the run read, the latitude and the
+    number of soil layers the crop reads. The crop-neutral helpers read only ``days``, ``wth``,
+    ``inp``, ``lat`` and ``nl``."""
 
     params: Any
     forcing: Any
@@ -612,9 +788,25 @@ class _CropPart:
     wth: Path
     inp: Path
     lat: float
+    nl: int
 
 
-def _crop_part(fx: Path, trno: int, out: Path, genotype: Path, weather_dir: Path) -> _CropPart:
+#: the former name of :class:`CropPart`
+_CropPart = CropPart
+
+
+def reference_crop_part(
+    fx: Path, trno: int, out: Path, genotype: Path, weather_dir: Path, crop: FreeRunCrop | None = None
+) -> CropPart:
+    """The :class:`CropPart` of treatment ``trno`` of the FileX ``fx`` from its reference run's outputs
+    ``out`` (``DSSAT48.INP``, ``Summary.OUT``, ``Weather.OUT``), with the genotype files of ``genotype``
+    and the weather files of ``weather_dir``: the crop part's :attr:`FreeRunCrop.reference`
+    (default :data:`CERES_FREE_RUN`)."""
+    return (crop or CERES_FREE_RUN).reference(fx, trno, out, genotype, weather_dir)
+
+
+def _ceres_reference(fx: Path, trno: int, out: Path, genotype: Path, weather_dir: Path) -> CropPart:
+    """CERES-Maize's :class:`CropPart` (``ceres_params`` / ``ceres_forcing`` of the reference run)."""
     from agrijax.io.dssat import read_summary, read_wth
     from agrijax.sites.dssat_inputs import ceres_forcing, ceres_params
 
@@ -632,7 +824,12 @@ def _crop_part(fx: Path, trno: int, out: Path, genotype: Path, weather_dir: Path
         str(out), int(trno), int(row["SDAT"]), last, int(p.soil.dlayr.shape[0]), lat, water=False
     )
     summary = {c: float(row[c]) for c in ("SDAT", "EDAT", "ADAT", "MDAT", "HDAT", "HWAM", "CWAM", "H#AM")}
-    return _CropPart(p, f, row, summary, np.asarray(f.yrdoy, dtype=np.int64), wth, inp, lat)
+    nl = int(p.soil.dlayr.shape[0])
+    return CropPart(p, f, row, summary, np.asarray(f.yrdoy, dtype=np.int64), wth, inp, lat, nl)
+
+
+#: the former name of :func:`reference_crop_part`
+_crop_part = reference_crop_part
 
 
 def dssat_data_dir(root: str | os.PathLike[str]) -> Path:
@@ -661,9 +858,11 @@ def free_run_inputs(
     cul_file: str | os.PathLike[str] | None = None,
     extend_days: int = 0,
     window_days: int | None = None,
+    crop_part: FreeRunCrop | None = None,
 ) -> FreeRunInputs:
     """The free-run inputs of treatment ``trno`` of ``filex`` from its reference run's outputs
     ``ref_out`` (:func:`run_reference`: CERES-Maize's parameters, the crop weather, the days).
+    ``crop_part``: the crop part (default :data:`CERES_FREE_RUN`; its crop's genotype files).
 
     ``source="tables"`` takes the soil and soil-water inputs from the instrumented-engine tables
     under ``data_dir`` (module docstring); ``source="native"`` builds them from the public files
@@ -714,6 +913,7 @@ def free_run_inputs(
             cul_file=cul_file,
             extend_days=extend_days,
             window_days=window_days,
+            crop=crop_part,
         )
     if source == "tables":
         if data_dir is None:
@@ -722,10 +922,11 @@ def free_run_inputs(
         if miss:
             raise FileNotFoundError(f"{key}: free-run tables missing: {[str(p) for p in miss]}")
     out = Path(ref_out)
-    crop = _crop_part(fx, trno, out, genotype, wdir)
+    cp = crop_part or CERES_FREE_RUN
+    crop = reference_crop_part(fx, trno, out, genotype, wdir, cp)
     if source == "tables":
         assert data_dir is not None
-        part = _table_series(key, crop, Path(data_dir))
+        part = table_series(key, crop, Path(data_dir))
     else:
         sdirs = (
             [Path(d) for d in soil_dirs]
@@ -734,23 +935,22 @@ def free_run_inputs(
         )
         from agrijax.io.dssat.native_crop import last_weather_day
 
-        eco = genotype / "MZCER048.ECO"
         ext = [_yrdoy_next(int(crop.days[-1]), i) for i in range(1, int(extend_days) + 1)]
         if ext:
             end = last_weather_day(crop.wth, int(crop.days[0]) // 100000)
             ext = [d for d in ext if d <= end]  # the weather files may end earlier
         days = np.concatenate([crop.days, np.asarray(ext, dtype=np.int64)])
-        part = native_series(fx, trno, days, crop.inp, crop.wth, sdirs, stdd, eco)
+        inp = cp.read_inp(crop.inp)
+        part = native_soil_series(fx, trno, days, inp, crop.wth, sdirs, stdd)
+        part["ksevap"], part["ktrans"] = cp.extinction(inp, genotype)
         n = crop.days.shape[0]
         if ext:
             part["extension"] = {k: np.asarray(v)[n:] for k, v in part["series"].items()}
             part["series"] = {k: np.asarray(v)[:n] for k, v in part["series"].items()}
-            part["extension_crop"] = _crop_extension(crop.forcing, part["extension"], ext, crop.lat)
+            part["extension_crop"] = crop_extension(crop.forcing, part["extension"], ext, crop.lat, cp)
         part["notes"]["extension_days"] = len(ext)
-        if part["nl"] != int(crop.params.soil.dlayr.shape[0]):
-            raise ValueError(
-                f"{key}: {part['nl']} native soil layers, {crop.params.soil.dlayr.shape[0]} in DSSAT48.INP"
-            )
+        if part["nl"] != crop.nl:
+            raise ValueError(f"{key}: {part['nl']} native soil layers, {crop.nl} in DSSAT48.INP")
     from agrijax.io.dssat import read_filex
 
     harvs = harvest_option(read_filex(fx), trno)
@@ -765,6 +965,7 @@ def free_run_inputs(
         forcing_crop=crop.forcing,
         summary=crop.summary,
         harvest=harvs,
+        crop=cp,
         **part,
     )
 
@@ -776,7 +977,20 @@ def _yrdoy_next(yrdoy: int, days: int) -> int:
     return d.year * 1000 + d.timetuple().tm_yday
 
 
-def _crop_extension(fc: Any, ext: dict[str, np.ndarray], days: Sequence[int], lat: float) -> Any:
+def crop_extension(
+    fc: Any,
+    ext: Mapping[str, np.ndarray],
+    days: Sequence[int],
+    lat: float,
+    crop: FreeRunCrop | None = None,
+) -> Any:
+    """The crop forcing of the extension days ``days`` (their soil / weather series ``ext``) after the
+    reference season's crop forcing ``fc`` at latitude ``lat``: the crop part's
+    :attr:`FreeRunCrop.extension` (default :data:`CERES_FREE_RUN`)."""
+    return (crop or CERES_FREE_RUN).extension(fc, ext, days, lat)
+
+
+def _ceres_extension(fc: Any, ext: Mapping[str, np.ndarray], days: Sequence[int], lat: float) -> Any:
     """The crop forcing of the extension days, as the reference run's ``Weather.OUT`` would print it
     (:func:`agrijax.sites.dssat_inputs.ceres_forcing`: the weather at one decimal, daylength and
     twilight daylength from the latitude; soil water, ``EOP``, ``TRWUP`` from the day's own modules)."""
@@ -802,8 +1016,21 @@ def _crop_extension(fc: Any, ext: dict[str, np.ndarray], days: Sequence[int], la
     )
 
 
-def _table_series(key: str, crop: _CropPart, data: Path) -> dict[str, Any]:
-    """The soil / soil-water part of :class:`FreeRunInputs` from the instrumented-engine tables."""
+def spam_extinction(key: str, spam_in: Mapping[str, Any]) -> tuple[float, float]:
+    """``KSEVAP`` and ``KTRANS`` of the ``SPAM`` entry table ``spam_in``: each constant over the
+    season (the crop sets them at season init, ``CROPGRO.for:246-247``, ``plant.for`` for
+    CERES-Maize), not necessarily equal (CROPGRO: ``KSEVAP = -99``, ``KTRANS = KEP``)."""
+    ks = np.unique(np.asarray(spam_in["KSEVAP"], dtype=np.float64))
+    kt = np.unique(np.asarray(spam_in["KTRANS"], dtype=np.float64))
+    if not (ks.size == 1 and kt.size == 1):
+        raise ValueError(f"{key}: KSEVAP {ks} or KTRANS {kt} changes during the season")
+    return float(ks[0]), float(kt[0])
+
+
+def table_series(key: str, crop: CropPart, data: Path) -> dict[str, Any]:
+    """The soil / soil-water part of :class:`FreeRunInputs` from the instrumented-engine tables under
+    ``data`` for the days of the crop part ``crop`` (``days``, ``nl``; crop-neutral), with the
+    ``KSEVAP`` / ``KTRANS`` of the ``SPAM`` entry table (:func:`spam_extinction`)."""
     from agrijax.models.day_dssat486 import DssatSite
 
     days = crop.days
@@ -824,10 +1051,8 @@ def _table_series(key: str, crop: _CropPart, data: Path) -> dict[str, Any]:
     at = np.asarray([pos[int(x)] for x in days])
     sat_ = np.asarray([spos[int(x)] for x in days])
     nl = int(ri["SP_NLAYR"][0])
-    if nl != int(crop.params.soil.dlayr.shape[0]):
-        raise ValueError(
-            f"{key}: {nl} soil layers in the tables, {crop.params.soil.dlayr.shape[0]} in DSSAT48.INP"
-        )
+    if nl != crop.nl:
+        raise ValueError(f"{key}: {nl} soil layers in the tables, {crop.nl} in DSSAT48.INP")
 
     def lay(tab: dict[str, np.ndarray], name: str, idx: Any = None) -> np.ndarray:
         v = np.asarray(tab[name], dtype=np.float64)[:, :nl]
@@ -885,10 +1110,7 @@ def _table_series(key: str, crop: _CropPart, data: Path) -> dict[str, Any]:
         "dlayr_end": dlayr_end,
         **{f"soil_{k}": v for k, v in daily.items()},
     }
-    ks = np.unique(np.asarray(si["KSEVAP"], dtype=np.float64))
-    kt = np.unique(np.asarray(si["KTRANS"], dtype=np.float64))
-    if not (ks.size == 1 and kt.size == 1 and ks[0] == kt[0]):
-        raise ValueError(f"{key}: KSEVAP {ks} and KTRANS {kt} differ or change during the season")
+    ksevap, ktrans = spam_extinction(key, si)
     return {
         "nl": nl,
         "mesev": mesev,
@@ -899,7 +1121,8 @@ def _table_series(key: str, crop: _CropPart, data: Path) -> dict[str, Any]:
         "snow0": float(sca(ri, "SNOW")[at[0]]),
         "mulch0": float(sca(mri, "MULCHWAT")[at[0]]),
         "mulch_evap0": float(sca(mri, "MULCHEVAP")[at[0]]),
-        "ksevap": float(ks[0]),
+        "ksevap": ksevap,
+        "ktrans": ktrans,
         "notes": {
             "source": "tables",
             "mesev": mesev,
@@ -910,7 +1133,11 @@ def _table_series(key: str, crop: _CropPart, data: Path) -> dict[str, Any]:
     }
 
 
-def _sim_start(x: dict[str, Any], trno: int, first_weather: int) -> int:
+#: the former name of :func:`table_series`
+_table_series = table_series
+
+
+def simulation_start(x: dict[str, Any], trno: int, first_weather: int) -> int:
     """``YRSIM`` of the treatment (the FileX ``SDATE`` through ``Y4K_DOY``; without a
     simulation-control level the planting date, ``IPSIM.for`` 117)."""
     from agrijax.io.dssat.native_management import treatment_levels
@@ -927,6 +1154,10 @@ def _sim_start(x: dict[str, Any], trno: int, first_weather: int) -> int:
     return d.year * 1000 + d.timetuple().tm_yday
 
 
+#: the former name of :func:`simulation_start`
+_sim_start = simulation_start
+
+
 def native_series(
     filex: str | os.PathLike[str],
     trno: int,
@@ -938,18 +1169,59 @@ def native_series(
     eco: str | os.PathLike[str],
 ) -> dict[str, Any]:
     """Host-side: the soil / soil-water part of :class:`FreeRunInputs` built from the public files
-    (:mod:`agrijax.io.dssat.native_soil`, :mod:`~agrijax.io.dssat.native_weather`,
+    (:func:`native_soil_series`) with CERES-Maize's ``KSEVAP = KTRANS = KEP`` of the ecotype file
+    ``eco`` (``inp``: a ``DSSAT48.INP`` path, read by :func:`agrijax.sites.dssat_inputs.read_inp`, or
+    its dict)."""
+    from agrijax.sites.dssat_inputs import read_inp
+
+    ref = inp if isinstance(inp, dict) else read_inp(str(inp))
+    part = native_soil_series(filex, trno, days, ref, wth, soil_dirs, standard_data)
+    kep = _ceres_kep(ref, Path(eco))
+    return {**part, "ksevap": kep, "ktrans": kep}
+
+
+def _ceres_kep(inp: Mapping[str, Any], eco: Path) -> float:
+    """CERES-Maize's ``KEP`` from the ecotype's ``KCAN``
+    (:func:`~agrijax.io.dssat.native_management.extinction_kep`)."""
+    from agrijax.io.dssat import read_eco
+    from agrijax.io.dssat.native_management import extinction_kep
+
+    cul = inp["cultivar"]
+    assert isinstance(cul, dict)
+    return extinction_kep(float(read_eco(eco).loc[str(cul["ECO"]).strip()]["KCAN"]))
+
+
+def _ceres_extinction(inp: Mapping[str, Any], genotype: Path) -> tuple[float, float]:
+    """CERES-Maize's ``(KSEVAP, KTRANS)``: both ``KEP`` of the ecotype file (``plant.for``)."""
+    kep = _ceres_kep(inp, genotype / MAIZE.eco)
+    return kep, kep
+
+
+def native_soil_series(
+    filex: str | os.PathLike[str],
+    trno: int,
+    days: Any,
+    inp: Mapping[str, Any],
+    wth: str | os.PathLike[str],
+    soil_dirs: Sequence[str | os.PathLike[str]],
+    standard_data: str | os.PathLike[str],
+    *,
+    crops: tuple[str, ...] | None = None,
+) -> dict[str, Any]:
+    """Host-side: the crop-neutral soil / soil-water part of :class:`FreeRunInputs` built from the public
+    files (:mod:`agrijax.io.dssat.native_soil`, :mod:`~agrijax.io.dssat.native_weather`,
     :mod:`~agrijax.io.dssat.native_management`) for the simulated ``days`` (the first the
     simulation start): the static ``SOILPROP`` and initial water of the ``.SOL`` / FileX, the
     daily weather record of the ``.WTH`` ``wth`` (``TAVG`` of ``HMET``, the 2 m wind, ``CO2VAL``
     with ``standard_data/CO2048.WDA``), the reported irrigation, the residue parameters of
-    ``standard_data/RESCH048.SDA``, ``KEP`` of the ecotype file ``eco``, no mulch, snow or water
-    table. The soil is checked against the reference run's ``DSSAT48.INP`` ``inp`` (the layers the
-    crop reads). Raises :class:`NativeInputError` for a treatment that needs a DSSAT process not
-    ported (:func:`agrijax.io.dssat.native_management.unsupported_features`)."""
-    from agrijax.io.dssat import read_eco, read_filex
+    ``standard_data/RESCH048.SDA``, no mulch, snow or water table; no ``ksevap`` / ``ktrans`` (the
+    crop's, :attr:`FreeRunCrop.extinction`). The soil is checked against the ``ds``, ``ll``, ``dul``,
+    ``sat`` of ``inp`` (what the crop reads from the reference run's ``DSSAT48.INP``, or
+    :func:`native_inp`). Raises :class:`NativeInputError` for a treatment that needs a DSSAT process
+    not ported (:func:`agrijax.io.dssat.native_management.unsupported_features`; ``crops``, when
+    given, the crop codes it accepts, else its maize default)."""
+    from agrijax.io.dssat import read_filex
     from agrijax.io.dssat.native_management import (
-        extinction_kep,
         irrigation_amounts,
         residue_parameters,
         switches,
@@ -959,16 +1231,15 @@ def native_series(
     from agrijax.io.dssat.native_soil import find_soil_profile, initial_soil_water, native_soil
     from agrijax.io.dssat.native_weather import native_weather
     from agrijax.models.day_dssat486 import DssatSite
-    from agrijax.sites.dssat_inputs import read_inp
 
     fx = Path(filex)
     key = treatment_key(fx.stem, trno)
     x = read_filex(fx)
-    bad = unsupported_features(x, trno)
+    bad = unsupported_features(x, trno) if crops is None else unsupported_features(x, trno, crops=crops)
     if bad:
         raise NativeInputError(key, bad)
     dd = np.asarray(days, dtype=np.int64)
-    start = _sim_start(x, trno, int(dd[0]))
+    start = simulation_start(x, trno, int(dd[0]))
     if start != int(days[0]):
         raise NativeInputError(
             key,
@@ -979,7 +1250,7 @@ def native_series(
     fl = x["FIELDS"][int(tr["FL"])]
     prof = find_soil_profile(str(fl["ID_SOIL"]).strip(), [Path(d) for d in soil_dirs])
     soil = native_soil(prof, sw.mesol)
-    ref = inp if isinstance(inp, dict) else read_inp(str(inp))
+    ref = inp
     for name, ours in (("ds", soil.ds), ("ll", soil.ll), ("dul", soil.dul), ("sat", soil.sat)):
         theirs = np.asarray(ref[name], dtype=np.float64)
         if theirs.shape != ours.shape or not np.array_equal(theirs, ours):
@@ -993,9 +1264,6 @@ def native_series(
     w = native_weather(Path(wth), dd.tolist(), co2_option=sw.co2, co2_file=std / "CO2048.WDA")
     irr = irrigation_amounts(x, trno, dd.tolist())
     res = residue_parameters(str(ic.get("PCR", "") or ""), std / "RESCH048.SDA")
-    cul = ref["cultivar"]
-    assert isinstance(cul, dict)
-    kep = extinction_kep(float(read_eco(Path(eco)).loc[str(cul["ECO"]).strip()]["KCAN"]))
     site = DssatSite(
         dlayr=soil.dlayr,
         ds=soil.ds,
@@ -1043,7 +1311,6 @@ def native_series(
         "snow0": 0.0,
         "mulch0": 0.0,
         "mulch_evap0": 0.0,
-        "ksevap": kep,
         "notes": {
             "source": "native",
             "mesev": sw.mesev,
@@ -1065,10 +1332,11 @@ _HARVS = ("M", "R")
 
 
 def season_outputs() -> Any:
-    """The daily outputs of :meth:`FreeRunInputs.simulate`: those of
+    """The daily outputs of :meth:`FreeRunInputs.simulate` for maize: those of
     :func:`agrijax.models.day_dssat486.day_outputs` and the crop's ``mdate`` (``MDATE``, -99 until
     maturity or a crop failure sets it; the end of the crop of the season readout,
-    :func:`agrijax.calib.dssat_day.entry_values`)."""
+    :func:`agrijax.calib.dssat_day.entry_values`). Another crop's are its crop part's
+    (:attr:`FreeRunCrop.model` compiles the day with them)."""
     from agrijax.core.state import get_path
     from agrijax.models.day_dssat486 import SLOT, day_outputs
 
@@ -1080,15 +1348,26 @@ def season_outputs() -> Any:
     return outputs
 
 
-@functools.lru_cache(maxsize=4)
-def _season_model(mesev: str) -> Any:
-    """The day with its daily outputs for ``mesev`` (one per soil evaporation, so its compiled runners
-    are reused from season to season)."""
+def _build_season_model(mesev: str) -> Any:
+    """The maize day with its daily outputs for ``mesev``, built anew."""
     from agrijax.models.day_dssat486 import SLOT, day_dssat486, day_processes
 
     return day_dssat486(SLOT).compile(
         day_processes(SLOT, mesev=mesev), outputs=season_outputs(), exact_lags=True
     )
+
+
+@functools.lru_cache(maxsize=4)
+def _season_model(mesev: str) -> Any:
+    """The maize day with its daily outputs for ``mesev`` (one per soil evaporation, so its compiled
+    runners are reused from season to season)."""
+    return _build_season_model(mesev)
+
+
+def season_model(mesev: str, crop: FreeRunCrop | None = None) -> Any:
+    """The compiled day of the crop part ``crop`` (default :data:`CERES_FREE_RUN`) with its daily
+    outputs for the soil evaporation ``mesev`` (:attr:`FreeRunCrop.model`; cached per ``mesev``)."""
+    return (crop or CERES_FREE_RUN).model(mesev)
 
 
 def harvest_option(x: Mapping[str, Any], trno: int) -> str:
@@ -1121,11 +1400,16 @@ def native_inp(
     soil_dirs: Sequence[str | os.PathLike[str]],
     cul: str | os.PathLike[str],
     first_weather: int | None = None,
+    *,
+    crop: FreeRunCrop | None = None,
 ) -> dict[str, Any]:
-    """Host-side: what :func:`agrijax.sites.dssat_inputs.read_inp` reads from a ``DSSAT48.INP``,
-    rebuilt from the FileX ``x`` (:func:`agrijax.io.dssat.read_filex`), the ``.SOL`` in
-    ``soil_dirs`` and the ``.CUL`` file ``cul`` (:mod:`agrijax.io.dssat.native_crop`)."""
-    from agrijax.io.dssat.native_crop import native_cultivar, native_planting, native_soil_crop
+    """Host-side: what the crop part's :attr:`FreeRunCrop.read_inp` reads from a ``DSSAT48.INP``
+    (:func:`agrijax.sites.dssat_inputs.read_inp` for maize), rebuilt from the FileX ``x``
+    (:func:`agrijax.io.dssat.read_filex`), the ``.SOL`` in ``soil_dirs`` and the ``.CUL`` file ``cul``
+    (:mod:`agrijax.io.dssat.native_crop`): the cultivar row as the crop part reads it
+    (:attr:`FreeRunCrop.native_cultivar`; default :data:`CERES_FREE_RUN`), the planting and the soil
+    values the crop reads."""
+    from agrijax.io.dssat.native_crop import native_planting, native_soil_crop
     from agrijax.io.dssat.native_management import switches, treatment_levels
     from agrijax.io.dssat.native_soil import find_soil_profile, native_soil
 
@@ -1133,8 +1417,9 @@ def native_inp(
     fl = x["FIELDS"][int(tr["FL"])]
     prof = find_soil_profile(str(fl["ID_SOIL"]).strip(), [Path(d) for d in soil_dirs])
     soil = native_soil(prof, switches(x, trno).mesol)
+    cultivar = (crop or CERES_FREE_RUN).native_cultivar
     return {
-        "cultivar": native_cultivar(Path(cul), str(x["CULTIVARS"][tr["CU"]]["INGENO"]).strip()),
+        "cultivar": cultivar(Path(cul), str(x["CULTIVARS"][tr["CU"]]["INGENO"]).strip()),
         **native_planting(x, trno, first_weather),
         **native_soil_crop(prof, soil),
     }
@@ -1151,33 +1436,38 @@ def dssat_free_inputs(
     cul_file: str | os.PathLike[str] | None = None,
     extend_days: int = 0,
     window_days: int | None = None,
+    crop: FreeRunCrop | None = None,
 ) -> FreeRunInputs:
     """Host-side: the free-run inputs of treatment ``trno`` of ``filex`` without running DSSAT
-    (:func:`free_run_inputs` with ``ref_out=None``).
+    (:func:`free_run_inputs` with ``ref_out=None``), for the crop part ``crop`` (default
+    :data:`CERES_FREE_RUN`: CERES-Maize; the genotype files, cultivar row, parameters, crop weather,
+    stage table and season outputs named below are the crop part's).
 
     The FileX gives the simulation start (:func:`agrijax.io.dssat.native_crop.season_start`), the
     weather file (``<WSTA><YY>01.WTH`` in ``weather_dir``) and, with the ``.CUL`` / ``.ECO`` /
     ``.SPE`` of ``genotype_dir`` and the ``.SOL`` of ``soil_dirs``, CERES-Maize's parameters
     (:func:`native_inp`); the soil and soil-water inputs are :func:`native_series`, the crop weather
     their record at ``Weather.OUT``'s precision. The published cultivar is then simulated over
-    ``window_days`` (default :data:`SEASON_WINDOW`) from the simulation start; the season ends at
-    its maturity (``HARVS = M``) or at the reported harvest date (``R``), the days after it
+    ``window_days`` (default the crop part's :attr:`FreeRunCrop.window_days`, else
+    :data:`SEASON_WINDOW`) from the simulation start; the season ends at its maturity (``HARVS = M``)
+    or at the reported harvest date (``R``), the days after it
     (up to ``extend_days``) become :attr:`FreeRunInputs.extension`. :attr:`FreeRunInputs.summary`
     holds that simulation's dates and values (``SDAT``, ``EDAT``, ``ADAT``, ``MDAT``, ``HDAT``,
     ``HWAM``, ``CWAM``, ``H#AM``). Needs ``jax_enable_x64``."""
     from agrijax.io.dssat import read_filex, read_wth
-    from agrijax.io.dssat.native_crop import crop_weather, season_start, weather_file_name
-    from agrijax.io.dssat.native_management import treatment_levels, unsupported_features
+    from agrijax.io.dssat.native_crop import season_start, weather_file_name
+    from agrijax.io.dssat.native_management import treatment_levels
     from agrijax.io.dssat.observed import y4k_date
-    from agrijax.processes.crop.ceres_maize._util import daylength, twilight_daylength
-    from agrijax.sites.dssat_inputs import CeresReplayForcing, ceres_params_from, yrdoy_range
+    from agrijax.sites.dssat_inputs import yrdoy_range
 
     if not jax.config.jax_enable_x64:
         raise RuntimeError("the DSSAT day runs in float64: jax.config.update('jax_enable_x64', True)")
+    cp = crop or CERES_FREE_RUN
+    rec = cp.record
     fx = Path(filex)
     key = treatment_key(fx.stem, trno)
     x = read_filex(fx)
-    bad = list(unsupported_features(x, trno))
+    bad = list(cp.unsupported(x, trno))
     tr = treatment_levels(x, trno)
     harvs = harvest_option(x, trno)
     if harvs not in _HARVS:
@@ -1197,37 +1487,19 @@ def dssat_free_inputs(
     start = season_start(x, trno, first)
     lat = float(wdf.attrs["site"]["LAT"])
     genotype = Path(genotype_dir)
-    cul = Path(cul_file) if cul_file is not None else genotype / "MZCER048.CUL"
-    inp = native_inp(x, trno, soil_dirs, cul, first)
-    params = ceres_params_from(
-        inp, str(genotype / "MZCER048.ECO"), str(genotype / "MZCER048.SPE"), iswwat=True
-    )
+    cul = Path(cul_file) if cul_file is not None else genotype / rec.cul
+    inp = native_inp(x, trno, soil_dirs, cul, first, crop=cp)
+    params = cp.native_params(inp, genotype)
     from agrijax.io.dssat.native_crop import last_weather_day
 
-    window = int(window_days or SEASON_WINDOW) + int(extend_days)
-    eco = genotype / "MZCER048.ECO"
+    window = int(window_days or cp.window_days or SEASON_WINDOW) + int(extend_days)
     last = min(_yrdoy_next(start, window - 1), last_weather_day(wth, year0 // 100))
     days = np.asarray(yrdoy_range(start, last), dtype=np.int64)
-    part = native_series(fx, trno, days, inp, wth, soil_dirs, standard_dir, eco)
+    part = native_soil_series(fx, trno, days, inp, wth, soil_dirs, standard_dir)
+    part["ksevap"], part["ktrans"] = cp.extinction(inp, genotype)
     n_win = days.shape[0]
     nl = int(part["nl"])
-    cw = crop_weather(
-        part["series"]["tmax_w"], part["series"]["tmin_w"], part["series"]["srad"], part["series"]["co2"]
-    )
-    doy = jnp.asarray(np.asarray(days % 1000, dtype=float))
-    fc = CeresReplayForcing(
-        yrdoy=jnp.asarray(days.astype(np.int32)),
-        tmax=jnp.asarray(cw["tmax"]),
-        tmin=jnp.asarray(cw["tmin"]),
-        srad=jnp.asarray(cw["srad"]),
-        dayl=daylength(doy, lat),
-        twilen=twilight_daylength(doy, lat),
-        co2=jnp.asarray(cw["co2"]),
-        snow=jnp.zeros(n_win),
-        sw=jnp.full((n_win, nl), jnp.nan),
-        eop=jnp.full(n_win, jnp.nan),
-        trwup=jnp.full(n_win, jnp.nan),
-    )
+    fc = cp.weather_forcing(part["series"], days, lat, nl)
     full = FreeRunInputs(
         key=key,
         exp=fx.stem,
@@ -1237,18 +1509,19 @@ def dssat_free_inputs(
         params_crop=params,
         forcing_crop=fc,
         summary={},
+        crop=cp,
         **part,
     )
     # the season: the published cultivar simulated over the window, up to its maturity / harvest
     p0 = full.params()
     o = run_sites_one(full, p0)
-    ist = np.asarray(o["istage"])[:, 0]
+    ist = np.asarray(o[cp.stage_output])[:, 0]
 
     def first_of(code: int) -> int | None:
         hit = np.nonzero(ist == code)[0]
         return int(hit[0]) if hit.size else None
 
-    mat = first_of(_ISTAGE_MATURITY)
+    mat = first_of(rec.stage("MDAT"))
     if harvs == "R":
         mh = int(tr.get("MH", 0) or 0)
         rows = x.get("HARVEST DETAILS", {}).get(mh, {}).get("rows") or [
@@ -1278,13 +1551,11 @@ def dssat_free_inputs(
     at = lambda i: float(days[i]) if i is not None and i < n else float("nan")  # noqa: E731
     summary = {
         "SDAT": float(days[0]),
-        "EDAT": at(pos_of(_ISTAGE_EMERGENCE)),
-        "ADAT": at(pos_of(_ISTAGE_SILKING)),
+        "EDAT": at(pos_of(rec.stage("EDAT"))),
+        "ADAT": at(pos_of(rec.stage("ADAT"))),
         "MDAT": at(mat),
         "HDAT": float(days[end]),
-        "HWAM": float(np.asarray(o["gwad"])[end, 0]),
-        "CWAM": float(np.asarray(o["cwad"])[end, 0]),
-        "H#AM": float(np.asarray(o["g_ad"])[end, 0]),
+        **{k: float(np.asarray(o[v])[end, 0]) for k, v in cp.end_values.items()},
     }
     notes = dict(part["notes"])
     notes.update(dssat_free=True, extension_days=int(extend_days), season_window=n_win, harvest=harvs)
@@ -1307,15 +1578,13 @@ def dssat_free_inputs(
         mulch0=part["mulch0"],
         mulch_evap0=part["mulch_evap0"],
         ksevap=part["ksevap"],
+        ktrans=part["ktrans"],
         notes=notes,
         extension=ext,
         extension_crop=fc_ext,
         harvest=harvs,
+        crop=cp,
     )
-
-
-#: CERES-Maize stage codes (``ISTAGE`` output): first day of emergence, silking, maturity
-_ISTAGE_EMERGENCE, _ISTAGE_SILKING, _ISTAGE_MATURITY = 1, 4, 10
 
 
 def run_sites_one(x: FreeRunInputs, params: dict[str, Any]) -> dict[str, np.ndarray]:
@@ -1324,7 +1593,7 @@ def run_sites_one(x: FreeRunInputs, params: dict[str, Any]) -> dict[str, np.ndar
     from agrijax.core.runtime import run_sites
 
     out = run_sites(
-        _season_model(x.mesev),
+        x.part.model(x.mesev),
         stack_trees([params]),
         stack_trees([x.forcing(x.n_days)]),
         stack_trees([x.state(x.params())]),
@@ -1335,3 +1604,187 @@ def run_sites_one(x: FreeRunInputs, params: dict[str, Any]) -> dict[str, np.ndar
 def stack_trees(trees: Sequence[Any]) -> Any:
     """Leaves of ``trees`` stacked on a new leading axis (NumPy)."""
     return jax.tree.map(lambda *xs: np.stack([np.asarray(x) for x in xs]), *trees)
+
+
+# ------------------------------------------------------------------------ CERES-Maize's crop part
+def _ceres_read_inp(path: Path) -> dict[str, Any]:
+    from agrijax.sites.dssat_inputs import read_inp
+
+    return read_inp(str(path))
+
+
+def _ceres_native_cultivar(cul: Path, cultivar: str) -> dict[str, Any]:
+    from agrijax.io.dssat.native_crop import native_cultivar
+
+    return native_cultivar(cul, cultivar)
+
+
+def _ceres_native_params(inp: Mapping[str, Any], genotype: Path) -> Any:
+    from agrijax.sites.dssat_inputs import ceres_params_from
+
+    return ceres_params_from(dict(inp), str(genotype / MAIZE.eco), str(genotype / MAIZE.spe), iswwat=True)
+
+
+def _ceres_weather_forcing(series: Mapping[str, np.ndarray], days: np.ndarray, lat: float, nl: int) -> Any:
+    """CERES-Maize's crop forcing of ``days`` (``CeresReplayForcing``): the crop weather as
+    ``Weather.OUT`` prints it (:func:`agrijax.io.dssat.native_crop.crop_weather`), daylength and
+    twilight daylength from the latitude; the soil water, ``EOP``, ``TRWUP`` NaN (the day's own)."""
+    from agrijax.io.dssat.native_crop import crop_weather
+    from agrijax.processes.crop.ceres_maize._util import daylength, twilight_daylength
+    from agrijax.sites.dssat_inputs import CeresReplayForcing
+
+    n_win = days.shape[0]
+    cw = crop_weather(series["tmax_w"], series["tmin_w"], series["srad"], series["co2"])
+    doy = jnp.asarray(np.asarray(days % 1000, dtype=float))
+    return CeresReplayForcing(
+        yrdoy=jnp.asarray(days.astype(np.int32)),
+        tmax=jnp.asarray(cw["tmax"]),
+        tmin=jnp.asarray(cw["tmin"]),
+        srad=jnp.asarray(cw["srad"]),
+        dayl=daylength(doy, lat),
+        twilen=twilight_daylength(doy, lat),
+        co2=jnp.asarray(cw["co2"]),
+        snow=jnp.zeros(n_win),
+        sw=jnp.full((n_win, nl), jnp.nan),
+        eop=jnp.full(n_win, jnp.nan),
+        trwup=jnp.full(n_win, jnp.nan),
+    )
+
+
+def _ceres_forcing(base: dict[str, Any], fc: Any) -> dict[str, Any]:
+    """The maize day's forcing: the crop forcing with the soil water, ``EOP`` and ``TRWUP`` of the
+    day's own modules (NaN), then ``base``."""
+    fc = fc.replace(
+        sw=jnp.full_like(fc.sw, jnp.nan),
+        eop=jnp.full_like(fc.eop, jnp.nan),
+        trwup=jnp.full_like(fc.trwup, jnp.nan),
+    )
+    return {"crop": fc, **base}
+
+
+def _ceres_day_params(site: Any, params_crop: Any, **kw: Any) -> dict[str, Any]:
+    from agrijax.models.day_dssat486 import day_params
+
+    return day_params(site, params_crop, **kw)
+
+
+def _ceres_initial_state(params: dict[str, Any], soil: dict[str, Any]) -> dict[str, Any]:
+    from agrijax.models.day_dssat486 import initial_state
+    from agrijax.processes.crop.ceres_maize import CeresMaizeState
+
+    return initial_state(
+        bucket=soil["bucket"],
+        soil_evap=soil["soil_evap"],
+        crop=CeresMaizeState.initial(params["crop"], 1),
+        rootwu=soil["rootwu"],
+        salb=soil["salb"],
+        storage0=soil["storage0"],
+    )
+
+
+def _ceres_published(params_crop: Any) -> dict[str, float]:
+    c = params_crop.cultivar
+    return {n: float(np.asarray(getattr(c, CULTIVAR_FIELDS[n]))) for n in MAIZE.cultivar}
+
+
+def _ceres_unsupported(x: Mapping[str, Any], trno: int) -> list[str]:
+    from agrijax.io.dssat.native_management import unsupported_features
+
+    return list(unsupported_features(dict(x), trno))
+
+
+def _ceres_model(mesev: str) -> Any:
+    return _season_model(mesev)
+
+
+def _ceres_build_model(mesev: str) -> Any:
+    return _build_season_model(mesev)
+
+
+def _ceres_with_cultivar(params: dict[str, Any], values: Mapping[str, float]) -> dict[str, Any]:
+    return with_cultivar(params, values)
+
+
+#: CERES-Maize's crop part of the free run (the default of every function of this module; its functions
+#: call this module's, looked up when called)
+CERES_FREE_RUN = FreeRunCrop(
+    record=MAIZE,
+    params_type="agrijax.processes.crop.ceres_maize.CeresMaizeParams",
+    reference=_ceres_reference,
+    read_inp=_ceres_read_inp,
+    native_cultivar=_ceres_native_cultivar,
+    native_params=_ceres_native_params,
+    extinction=_ceres_extinction,
+    weather_forcing=_ceres_weather_forcing,
+    extension=_ceres_extension,
+    forcing=_ceres_forcing,
+    day_params=_ceres_day_params,
+    initial_state=_ceres_initial_state,
+    model=_ceres_model,
+    build_model=_ceres_build_model,
+    published=_ceres_published,
+    with_cultivar=_ceres_with_cultivar,
+    unsupported=_ceres_unsupported,
+    stage_output="istage",
+    end_values={"HWAM": "gwad", "CWAM": "cwad", "H#AM": "g_ad"},
+)
+#: the crop part of this module's crop (:attr:`agrijax.crops.CropModel.free_run`)
+FREE_RUN_CROP = CERES_FREE_RUN
+
+
+# ------------------------------------------------------------------------ hourly weather (P16)
+#: the forcing entry of the hourly weather of a day that takes P16 (``forcing.hourly``,
+#: :class:`~agrijax.iface.surface.DssatHourlyWeather`)
+HOURLY = "hourly"
+#: the forcing entry of the weather-independent ``HMET`` inputs of that day (:func:`hourly_entry`)
+HOURLY_INPUTS = "hourly_inputs"
+
+
+def hourly_entry(
+    geometry: Any,
+    par: Any,
+    tdew: Any,
+    windsp: Any,
+    *,
+    rhum: Any = None,
+    dew_source: Any = None,
+) -> dict[str, Any]:
+    """The ``"hourly_inputs"`` entry of a day's forcing: the weather-independent ``HMET`` geometry
+    (:func:`agrijax.forcing.dssat_hourly.hourly_geometry`), the daily ``par``, ``tdew``, ``windsp``
+    (the 2 m wind run ``SPAM`` reads), ``rhum`` and ``dew_source`` (:func:`~agrijax.forcing.dssat_hourly.
+    dew_point_source`) of the days. The hourly weather they give is the separate entry ``"hourly"``
+    (P16 ``forcing.hourly``), which :func:`reevaluate_hourly` writes."""
+    return {
+        "geometry": geometry,
+        "par": par,
+        "tdew": tdew,
+        "windsp": windsp,
+        "rhum": rhum,
+        "dew_source": dew_source,
+    }
+
+
+def reevaluate_hourly(
+    forcing_t: dict[str, Any], key: str = HOURLY, inputs: str = HOURLY_INPUTS
+) -> dict[str, Any]:
+    """``forcing_t`` (one day's forcing, any leading sample axes) with its hourly weather ``key``
+    (P16 ``forcing.hourly``, :class:`~agrijax.iface.surface.DssatHourlyWeather`) recomputed by
+    :func:`agrijax.forcing.dssat_hourly.dssat_hourly_weather` from the entry ``inputs``
+    (:func:`hourly_entry`) and the daily ``TMAX``, ``TMIN``, ``SRAD`` of ``forcing_t["spam"]["weather"]``
+    (pure JAX: the derivative with respect to the daily weather runs through ``HMET``)."""
+    from agrijax.forcing.dssat_hourly import dssat_hourly_weather
+
+    h = forcing_t[inputs]
+    wx = forcing_t["spam"]["weather"]
+    hw = dssat_hourly_weather(
+        h["geometry"],
+        wx.tmax,
+        wx.tmin,
+        wx.srad,
+        h["par"],
+        h["tdew"],
+        h["windsp"],
+        rhum=h["rhum"],
+        dew_source=h["dew_source"],
+    )
+    return {**forcing_t, key: hw}

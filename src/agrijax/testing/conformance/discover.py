@@ -9,8 +9,11 @@ collected at ``import agrijax``, so importing the package never runs third-party
 :func:`discover` imports the providers, and importing a provider registers its processes.
 
 :data:`EXEMPT` lists the registry keys of this repository that have no case yet, each with the
-reason; ``tests/unit/conformance/test_registry_coverage.py`` requires every registered key to
-have a case or an exemption, and every exemption to name a registered key without a case.
+reason: the keys below merged with the optional ``EXEMPT`` of every module of
+:data:`._builtin.MODULES` (a key exempted twice is an error); the merge imports those modules on
+first use, not at import. ``tests/unit/conformance/test_registry_coverage.py`` requires every
+registered key to have a case or an exemption, and every exemption to name a registered key without
+a case.
 """
 
 from __future__ import annotations
@@ -19,25 +22,77 @@ import dataclasses
 import fnmatch
 import importlib
 import importlib.metadata as md
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
 from ._builtin import MODULES
 from .case import ConformanceCase
 
-__all__ = ["ENTRY_POINT_GROUP", "EXEMPT", "builtin_cases", "discover", "load_provider", "select"]
+__all__ = [
+    "ENTRY_POINT_GROUP",
+    "EXEMPT",
+    "builtin_cases",
+    "discover",
+    "load_provider",
+    "merge_exempt",
+    "select",
+]
 
 ENTRY_POINT_GROUP = "agrijax.conformance"
 _BUILTIN_VALUE = "agrijax.testing.conformance.discover:builtin_cases"
 
 _DEMO = "a demonstration model (ref_version none, variant demo), not an assembly slot"
 
-#: registry keys of this repository without a case yet: key -> reason
-EXEMPT: dict[str, str] = {
+#: registry keys without a case that belong to no case module: key -> reason
+_EXEMPT_OWN: dict[str, str] = {
     "crop/tobacco_demo.calendar@none:demo": _DEMO,
     "crop/tobacco_demo.leaves@none:demo": _DEMO,
     "crop/tobacco_demo.management@none:demo": _DEMO,
 }
+
+
+def merge_exempt(sources: Iterable[tuple[str, Mapping[str, str]]]) -> dict[str, str]:
+    """Merge ``(origin, exemptions)`` pairs in order; a key exempted twice is an error."""
+    out: dict[str, str] = {}
+    owner: dict[str, str] = {}
+    for origin, exempt in sources:
+        for key, why in exempt.items():
+            if key in owner:
+                raise ValueError(f"registry key {key!r} exempted twice ({owner[key]}, {origin})")
+            owner[key] = origin
+            out[key] = why
+    return out
+
+
+class _Exempt(Mapping[str, str]):
+    """:data:`EXEMPT`: the merge of :data:`_EXEMPT_OWN` and the case modules' ``EXEMPT``, done on
+    first use (importing the case modules registers their processes, which ``import`` of this
+    module does not do)."""
+
+    def __init__(self) -> None:
+        self._merged: dict[str, str] | None = None
+
+    def _get(self) -> dict[str, str]:
+        if self._merged is None:
+            mods = [(m, getattr(importlib.import_module(m), "EXEMPT", {})) for m in MODULES]
+            self._merged = merge_exempt([(__name__, _EXEMPT_OWN), *mods])
+        return self._merged
+
+    def __getitem__(self, key: str) -> str:
+        return self._get()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._get())
+
+    def __len__(self) -> int:
+        return len(self._get())
+
+    def __repr__(self) -> str:
+        return repr(self._get())
+
+
+#: registry keys of this repository without a case yet: key -> reason
+EXEMPT: Mapping[str, str] = _Exempt()
 
 
 def _agrijax_origin() -> str:

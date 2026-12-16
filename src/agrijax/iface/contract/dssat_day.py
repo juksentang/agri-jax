@@ -195,12 +195,14 @@ DSSAT_DAY_TABLE: tuple[RefDayEntry, ...] = (
         "D7",
         "rate",
         "water_supply.{slot}.rootwu",
-        "water_supply/rootwu@dssat-4.8.6.0:faithful",
+        "water_supply/rootwu_day_soil@dssat-4.8.6.0:faithful",
         ("P1", "PD3"),
-        "registered",
+        "adapter",
         "root_water_uptake",
         f"{_SPAM}:280-287 (ROOTWU when XHLAI > 0)",
-        "reads the start-of-day SW (P1 sw, lag 1) and yesterday's root record (P2, lag 1)",
+        "reads the start-of-day SW (P1 sw, lag 1) and yesterday's root record (P2, lag 1); "
+        f"water_supply/rootwu on the day's SOILPROP ({_SPAM}:106-111: DLAYR, LL, SAT of the SOILDYN "
+        "replay in the soil forcing on the runs that have one, else the static soil)",
     ),
     RefDayEntry(
         "D8",

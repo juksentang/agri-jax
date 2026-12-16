@@ -353,6 +353,10 @@ def test_a_case_needs_the_reasons_for_what_it_leaves_out() -> None:
         case(slot_contract=None)
     with pytest.raises(ValueError, match="transforms_why"):
         case(transforms_tol=(Tolerance(1e-12, 0.0), Tolerance(1e-5, 0.0)))
+    with pytest.raises(ValueError, match="binding_why"):
+        case(binding_exact=False, binding_tol=(Tolerance(1e-12, 0.0), Tolerance(1e-5, 0.0)))
+    with pytest.raises(ValueError, match="binding_exact=True"):
+        case(binding_tol=(Tolerance(1e-12, 0.0), Tolerance(1e-5, 0.0)), binding_why="measured")
     with pytest.raises(ValueError, match="without a reason"):
         case(exempt_checks={"reads": " "})
     with pytest.raises(ValueError, match=r"only .* have a float32 part"):

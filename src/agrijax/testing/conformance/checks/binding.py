@@ -121,7 +121,10 @@ def check_binding(case: ConformanceCase) -> None:
         final_r, _ = jax.jit(lambda pp, ff, gg: _scan(replay, pp, ff, gg, case.n_days))(
             gp, {"module": f, "replay": recs}, g0
         )
-        rclose = None if case.binding_exact else _within_ulps
+        if case.binding_tol is not None:
+            rclose = case.binding_tol[0 if np.dtype(dt) == np.dtype(np.float64) else 1].close
+        else:
+            rclose = None if case.binding_exact else _within_ulps
         bad = _diff_leaves(get_path(final_c, own), get_path(final_r, own), rclose)
         for port_field, target in pmap.items():
             diff = _diff_leaves(get_path(final_c, target), get_path(final_r, target), rclose)

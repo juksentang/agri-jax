@@ -84,7 +84,6 @@ import contextvars
 import functools
 import os
 import re
-import sys
 import warnings
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -92,6 +91,8 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 import numpy as np
+
+from agrijax._caller import warn_caller
 
 __all__ = [
     "COMPILE_CACHE_ENV",
@@ -415,22 +416,6 @@ def facade_call(fn: _F) -> _F:
     return call  # type: ignore[return-value]
 
 
-_PACKAGE = os.path.dirname(os.path.abspath(__file__)) + os.sep
-
-
-def warn_caller(message: str, category: type[Warning] = UserWarning) -> None:
-    """``warnings.warn(message, category)`` reported at the first frame outside the ``agrijax``
-    package: the user's line, however many facade wrappers (:func:`facade_call`) and internal calls lie
-    between (a fixed ``stacklevel`` would point into the library; ``skip_file_prefixes`` needs Python
-    3.12). The outermost frame when every frame is the package's."""
-    frame = sys._getframe(1)
-    level = 2  # warnings.warn's stacklevel of the frame that called warn_caller
-    while frame.f_back is not None and os.path.abspath(frame.f_code.co_filename).startswith(_PACKAGE):
-        frame = frame.f_back
-        level += 1
-    warnings.warn(message, category, stacklevel=level)
-
-
 @contextlib.contextmanager
 def _runtime(opts: Options, devices: Sequence[Any] | None) -> Iterator[None]:
     """The block that traces and runs a day program with ``opts``: ``jax_enable_x64`` on for float64,
@@ -480,18 +465,19 @@ def simulate(x: Any, cultivar: Any = None, *, pad_days: int = 0) -> dict[str, np
         with _runtime(opts, devs):
             return x.simulate(cultivar, pad_days=pad_days)
     from agrijax.core.runtime import run_sites
-    from agrijax.models.day_dssat486 import SLOT, day_dssat486, day_processes
-    from agrijax.sites.dssat_free_run import season_outputs, stack_trees, with_cultivar
+    from agrijax.crops import free_run_part
+    from agrijax.sites.dssat_free_run import stack_trees
 
+    part = free_run_part(
+        x
+    )  # the crop part of the inputs (agrijax.sites.dssat_free_run.FreeRunCrop): day, cultivar
     n = x.n_days + int(pad_days)
     with _x64(True):  # the inputs are built in float64, as validated, and rounded once
         p0 = x.params()
-        p = with_cultivar(p0, cultivar) if cultivar else p0
+        p = part.with_cultivar(p0, cultivar) if cultivar else p0
         trees = _to_float32([stack_trees([t]) for t in (p, x.forcing(n), x.state(p0))])
     with _runtime(opts, devs):
-        model = day_dssat486(SLOT).compile(
-            day_processes(SLOT, mesev=x.mesev), outputs=season_outputs(), exact_lags=True
-        )
+        model = part.build_model(x.mesev)
         out = run_sites(model, *trees)
         return {k: _widen(np.asarray(v)[0]) for k, v in out.items()}
 

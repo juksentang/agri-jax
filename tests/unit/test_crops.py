@@ -155,3 +155,99 @@ def test_stage_filex_copies_the_observed_files_of_a_lower_case_filex(tmp_path):
     stage_filex(src / "TWIN8201.mzx", "R", tmp_path / "dest")
     assert {"TWIN8201.MZA", "TWIN8201.MZT", "X.SOL"} <= {p.name for p in (tmp_path / "dest").iterdir()}
     assert not (tmp_path / "dest" / "TWIN8201.SBA").exists()
+
+
+# ------------------------------------------------------------------ the hard-wired maize sites, now the record's
+#: per module: the maize implementation modules it may not import names from, and the names (maize
+#: aliases and CERES-Maize objects) no function body of it may read: each site reads the crop record
+#: (or the run's crop part) instead
+_SITES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "facade_grad.py": (
+        ("agrijax.calib.dssat_day", "agrijax.calib.ceres"),
+        ("CUL_ORDER", "CERES_SPECS", "ceres_space", "CERES_DERIVATIVE_FREE", "ceres_gradient_plan",
+         "EXPERIMENTAL", "DaySimulator", "GRADIENT_MODE", "END_MATURED"),
+    ),
+    "facade_weather.py": (
+        ("agrijax.calib.dssat_day",),
+        ("CUL_ORDER", "DaySimulator", "STAGE_NAMES", "_ISTAGE_FIRST", "ISTAGE_SILKING", "GRADIENT_MODE",
+         "END_MATURED"),
+    ),
+    "facade_execution.py": (
+        ("agrijax.models.day_dssat486",),
+        ("SLOT", "day_dssat486", "day_processes", "season_outputs", "with_cultivar"),
+    ),
+    "facade_swap.py": (("agrijax.models.day_dssat486",), ("SOIL_EVAPORATION_KEYS",)),
+    "dssat.py": (
+        ("agrijax.calib.dssat_day",),
+        ("CULTIVAR", "_SILKING", "_MATURITY", "CROP_END", "E_DATE", "entry_values", "DaySimulator", "END_NAMES"),
+    ),
+    "facade_export.py": (
+        ("agrijax.calib.dssat_day",),
+        ("_CROP", "_MODEL", "_CROP_NAME", "_AGRIJAX_SOURCE", "OUT_NOT_WRITTEN", "_EMERGENCE_STAGE", "CULTIVAR"),
+    ),
+    "calib/workflow.py": ((), ("DaySimulator", "ceres_space", "default_space")),
+    "calib/fit.py": ((), ("CUL_ORDER", "default_space", "ceres_space", "ceres_gradient_plan")),
+}  # fmt: skip
+
+
+def _imported(tree: ast.AST) -> list[tuple[int, str, str]]:
+    return [
+        (n.lineno, n.module or "", a.name)
+        for n in ast.walk(tree)
+        if isinstance(n, ast.ImportFrom)
+        for a in n.names
+    ]
+
+
+def _body_names(tree: ast.AST) -> list[tuple[int, str]]:
+    """``(line, name)`` of every name read in a function body (default arguments excluded)."""
+    out = []
+    for f in ast.walk(tree):
+        if isinstance(f, ast.FunctionDef | ast.AsyncFunctionDef):
+            for stmt in f.body:
+                out += [(n.lineno, n.id) for n in ast.walk(stmt) if isinstance(n, ast.Name)]
+    return out
+
+
+@pytest.mark.parametrize("module", sorted(_SITES))
+def test_the_maize_sites_read_the_record(module):
+    """Every hard-wired maize site of the facade reads the crop record: no import from the maize
+    implementation modules, no maize alias read in a function (the aliases stay as the maize record's
+    public names)."""
+    mods, names = _SITES[module]
+    tree = ast.parse((SRC / module).read_text())
+    bad = [
+        (ln, m, a) for ln, m, a in _imported(tree) if m in mods or (a in names and m.startswith("agrijax"))
+    ]
+    assert not bad, f"{module}: maize implementation imports {bad}"
+    used = [(ln, n) for ln, n in _body_names(tree) if n in names]
+    assert not used, f"{module}: maize aliases read in functions {used}"
+
+
+def test_the_fit_takes_the_record_adapter_space_and_plan():
+    """``calibrate`` passes the crop's adapter space and gradient plan to ``fit_cultivar``."""
+    tree = ast.parse((SRC / "calib" / "workflow.py").read_text())
+    calls = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "fit_cultivar"
+    ]
+    assert len(calls) == 1 and {"space", "plan"} <= {k.arg for k in calls[0].keywords}
+
+
+def test_free_run_inputs_read_the_crop_part():
+    """:class:`~agrijax.sites.dssat_free_run.FreeRunInputs` calls no CERES-Maize function: its params,
+    forcing, morning state, model and cultivar go through the crop part."""
+    tree = ast.parse((SRC / "sites" / "dssat_free_run.py").read_text())
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "FreeRunInputs")
+    names = {
+        "day_params",
+        "initial_state",
+        "CeresMaizeState",
+        "_season_model",
+        "with_cultivar",
+        "CULTIVAR_FIELDS",
+    }
+    used = [(ln, n) for ln, n in _body_names(cls) if n in names]
+    imports = [(ln, m, a) for ln, m, a in _imported(cls) if a in names or "ceres" in m]
+    assert not used and not imports, (used, imports)

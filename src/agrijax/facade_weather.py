@@ -170,6 +170,7 @@ from typing import Any
 
 import numpy as np
 
+from agrijax.crops import MAIZE, CropModel, free_run_part, record_of
 from agrijax.facade_execution import facade_call
 
 __all__ = [
@@ -255,20 +256,9 @@ _YYYYDDD_MIN = 1000001
 _YEAR_MIN = 1000
 
 #: CERES-Maize ``ISTAGE`` codes: the stage the crop is in (MZ_PHENOL.for INTEGR block comments,
-#: :mod:`agrijax.processes.crop.ceres_maize.constants`)
-STAGE_NAMES: dict[int, str] = {
-    7: "before sowing / sowing day",
-    8: "sowing to germination",
-    9: "germination to emergence",
-    1: "emergence to end of juvenile",
-    2: "end of juvenile to tassel initiation",
-    3: "tassel initiation to silking",
-    4: "silking to beginning of grain fill",
-    5: "effective grain filling",
-    6: "end of grain fill to maturity",
-    10: "after maturity",
-}
-_ISTAGE_FIRST = 7
+#: :mod:`agrijax.processes.crop.ceres_maize.constants`): the maize record's stage table
+#: (:attr:`agrijax.crops.CropModel.stage_names`); a result names the stages of its own crop's table
+STAGE_NAMES: dict[int, str] = MAIZE.stage_names
 #: rows of one compiled forward call (the reruns are cut into chunks of at most this many)
 CHUNK_ROWS = 512
 #: days simulated past the longest season (real weather first, then padding), as the calibration
@@ -510,10 +500,11 @@ def _stage_runs(stage: np.ndarray) -> list[tuple[int, int, int]]:
     return out
 
 
-def _morning_stage(istage_end: np.ndarray) -> np.ndarray:
-    """The stage the crop is in on entering each day: the previous day's end-of-day ``istage``."""
+def _morning_stage(istage_end: np.ndarray, crop: CropModel = MAIZE) -> np.ndarray:
+    """The stage the crop is in on entering each day: the previous day's end-of-day stage code (the
+    first day: the stage table's first row, :attr:`~agrijax.crops.CropModel.first_stage`)."""
     ist = np.asarray(istage_end, dtype=int)
-    return np.concatenate([[_ISTAGE_FIRST], ist[:-1]]) if ist.size else ist
+    return np.concatenate([[crop.first_stage], ist[:-1]]) if ist.size else ist
 
 
 # ------------------------------------------------------------------------------ climatology
@@ -599,6 +590,19 @@ def _hook(f: Any, t: Any, tid: Any, delta: Any, wts: Any) -> Any:
     return {**f, "soil": soil, "spam": {**spam, "weather": wx}, "crop": crop}
 
 
+def hourly_hook(hourly: Callable[[Any], Any]) -> Callable[..., Any]:
+    """The weather hook of a day that takes the hourly weather (P16 ``forcing.hourly``,
+    :mod:`agrijax.forcing.dssat_hourly`): :func:`_hook`, then ``hourly`` (the crop part's
+    :attr:`~agrijax.sites.dssat_free_run.FreeRunCrop.hourly`) re-evaluates the day's hourly drivers from
+    the perturbed daily weather, so the derivative with respect to a day's ``TMAX``, ``TMIN`` or
+    ``SRAD`` also runs through ``HMET``. The maize day takes no hourly weather and keeps :func:`_hook`."""
+
+    def hook(f: Any, t: Any, tid: Any, delta: Any, wts: Any) -> Any:
+        return hourly(_hook(f, t, tid, delta, wts))
+
+    return hook
+
+
 class _Programs:
     """The weather-perturbed season of a batch of runs (one batch group): the forward values of rows
     ``(scenario, delta [T, V])`` on every device, and the reverse-mode derivative of the outputs with
@@ -607,14 +611,16 @@ class _Programs:
     def __init__(self, runs: Sequence[Any], entries: Sequence[Sequence[Any]], n_out: int) -> None:
         import jax
 
-        from agrijax.calib.dssat_day import CUL_ORDER, DaySimulator
         from agrijax.forcing.dssat_weather import hourly_mean_temperature_weights
 
         self.runs = list(runs)
+        self.crop = _crop_of(self.runs)
+        part = free_run_part(self.runs[0])
+        sim_cls = self.crop.day_simulator
         self.n_out = int(n_out)
         self._entries = [list(e) for e in entries]
-        self.many = DaySimulator(self.runs, [list(e) for e in entries], pad_days=PAD_DAYS)
-        self.one = DaySimulator(
+        self.many = sim_cls(self.runs, [list(e) for e in entries], pad_days=PAD_DAYS)
+        self.one = sim_cls(
             self.runs, [list(e) for e in entries], pad_days=PAD_DAYS, devices=jax.devices()[:1]
         )
         if len(self.many.groups) != 1:
@@ -622,7 +628,9 @@ class _Programs:
         (self.group,) = self.many.groups
         self.n_days = int(self.many.n_days[self.group])
         self.local = np.asarray([self.many.where[i][1] for i in range(len(self.runs))], dtype=np.int32)
-        self.theta = np.asarray([[r.published()[n] for n in CUL_ORDER] for r in self.runs], dtype=float)
+        self.theta = np.asarray(
+            [[r.published()[n] for n in self.crop.cultivar] for r in self.runs], dtype=float
+        )
         _, f, _ = self.many.inputs[self.group]
         wx = f["spam"]["weather"]
         cols = (wx.srad, wx.tmax, wx.tmin, f["soil"].rain, f["soil"].irrigation)
@@ -634,7 +642,8 @@ class _Programs:
             "many": jax.device_put(self.wts, self.many.rep),
             "one": jax.device_put(self.wts, self.one.rep),
         }
-        self._fns = {k: s._sim_fn(self.group, _hook) for k, s in (("many", self.many), ("one", self.one))}
+        hook = _hook if part.hourly is None else hourly_hook(part.hourly)
+        self._fns = {k: s._sim_fn(self.group, hook) for k, s in (("many", self.many), ("one", self.one))}
         self._progs: dict[Any, Any] = {}
         self.compile_s = 0.0
         self.run_s = 0.0
@@ -652,16 +661,16 @@ class _Programs:
             import jax
             import jax.numpy as jnp
 
-            from agrijax.calib.dssat_day import GRADIENT_MODE
             from agrijax.core.grad import bind_gradient_mode
 
+            mode = self.crop.readout.GRADIENT_MODE
             sim, fn = self._sim(which), self._fns[which]
 
             def f(inputs: Any, tab: Any, theta: Any, tid: Any, wts: Any, delta: Any) -> Any:
                 return fn(inputs, tab, theta, tid, delta, wts)
 
             jf = jax.jit(
-                bind_gradient_mode(f, GRADIENT_MODE),
+                bind_gradient_mode(f, mode),
                 in_shardings=(sim.rep, sim.rep, sim.bsh, sim.bsh, sim.rep, sim.bsh),
                 out_shardings=sim.bsh,
             )
@@ -1190,7 +1199,9 @@ class WeatherSensitivity:
                             "day": t,
                             "date": ctx.dates[t],
                             "stage": int(ctx.stage[t]),
-                            "stage_name": STAGE_NAMES.get(int(ctx.stage[t]), ""),
+                            "stage_name": getattr(ctx.progs, "crop", MAIZE).stage_names.get(
+                                int(ctx.stage[t]), ""
+                            ),
                             "variable": v,
                             "value": float(x[t, _IX[v]]),
                             "climatology": float(clim[t, k]),
@@ -1210,7 +1221,7 @@ class WeatherSensitivity:
                         {
                             "output": o,
                             "stage": code,
-                            "stage_name": STAGE_NAMES.get(code, ""),
+                            "stage_name": getattr(ctx.progs, "crop", MAIZE).stage_names.get(code, ""),
                             "first": ctx.dates[a],
                             "last": ctx.dates[b],
                             "variable": v,
@@ -1556,8 +1567,11 @@ def _analyse(
     calendar, the stage table and (``check``) the trust check."""
     import pandas as pd
 
-    from agrijax.calib.dssat_day import END_MATURED
     from agrijax.facade_grad import N_END_ENTRIES, _output_unit, _planting_index
+
+    crop = getattr(progs, "crop", MAIZE)
+    end_matured = crop.readout.END_MATURED
+    stage_names = crop.stage_names
 
     e_n = len(out_names)
     # the outputs, then the end of the crop and the end status (facade_grad._entries), then silking
@@ -1573,7 +1587,7 @@ def _analyse(
     t_mat = int(base[e_mat])
     t_cal = min(t_mat, t_last) + 1  # the season's real days up to the end of the crop
     o = run.simulate(pad_days=n_days - run.n_days)
-    stage = _morning_stage(np.asarray(o["istage"])[:, 0])
+    stage = _morning_stage(np.asarray(o[free_run_part(run).stage_output])[:, 0], crop)
     start = _date(int(run.days[0]))
     dates = [start + _dt.timedelta(days=t) for t in range(n_days)]
     yrdoy = [int(d.strftime("%Y%j")) for d in dates]
@@ -1644,7 +1658,7 @@ def _analyse(
                         "day": t,
                         "dap": t - t_plant,
                         "stage": int(stage[t]),
-                        "stage_name": STAGE_NAMES.get(int(stage[t]), ""),
+                        "stage_name": stage_names.get(int(stage[t]), ""),
                         "variable": v,
                         "value": float(x[t, _IX[v]]),
                         "derivative": float(g[e, t, _IX[v]]),
@@ -1667,7 +1681,7 @@ def _analyse(
                         "output": out,
                         "variable": v,
                         "stage": code,
-                        "stage_name": STAGE_NAMES.get(code, ""),
+                        "stage_name": stage_names.get(code, ""),
                         "first": dates[a],
                         "last": dates[b],
                         "days": b - a + 1,
@@ -1685,7 +1699,7 @@ def _analyse(
         "planting": dates[t_plant],
         "silking": dates[silk] if silk <= t_last else None,
         "maturity": dates[min(t_mat, t_last)],
-        "matured": int(base[e_status]) == END_MATURED,
+        "matured": int(base[e_status]) == end_matured,
         "days": t_cal,
     }
     timing = {
@@ -1777,17 +1791,18 @@ def weather_sensitivity(
     station's ``.WTH`` files, for the default climatology of :meth:`WeatherSensitivity.attribution`.
     ``owner`` / ``key``: keep the compiled programs on ``owner`` (a second call does not compile); a key
     names its runs: a later call under the same key with other run objects raises ``ValueError``."""
-    from agrijax.calib.dssat_day import E_DATE, ISTAGE_SILKING, Entry
     from agrijax.facade_execution import require_default_options
     from agrijax.facade_grad import _entries, _parse_outputs
 
     require_default_options("weather_sensitivity")
     if len(runs) != len(names) or not runs:
         raise ValueError(f"{len(runs)} runs, {len(names)} names")
+    crop = _crop_of(runs)
+    ro = crop.readout
     out_names = _parse_outputs(outputs)
     vs = _parse_variables(variables)
     cfg = config or DEFAULT_CONFIG
-    ents = [[*_entries(out_names, r), Entry(E_DATE, ISTAGE_SILKING)] for r in runs]
+    ents = [[*_entries(out_names, r), ro.Entry(ro.E_DATE, crop.stage("ADAT"))] for r in runs]
     progs = _cached(owner, (key, tuple(out_names)), lambda: _Programs(runs, ents, len(out_names)))
     if len(progs.runs) != len(runs) or any(a is not b for a, b in zip(progs.runs, runs, strict=False)):
         raise ValueError(
@@ -1820,6 +1835,14 @@ def weather_sensitivity(
         res.timing["scenarios_in_pass"] = len(runs)
         out.append(res)
     return out
+
+
+def _crop_of(runs: Sequence[Any]) -> CropModel:
+    """The crop record of the runs (one crop per batch)."""
+    crops = {record_of(r) for r in runs}
+    if len(crops) != 1:
+        raise ValueError(f"the runs must be of one crop, got {sorted(c.code for c in crops)}")
+    return crops.pop()
 
 
 def station_files(directory: str | Path, station: str) -> list[Path]:

@@ -19,7 +19,7 @@ entry                       process                                           po
 ``spam.mulch_evap``         ``soil_water/mulch_evap`` (MULCH_EVAP)            SPAM store (EM)
 ``spam.soil_evaporation``   ``soil_water/soilev`` or ``/esr_soilevap``        PD1 ES, EM, EVAP
 ``spam.transpiration``      ``pet/spam_trans`` (TRANS)                        P5 EOP, P1 eop
-``water_supply.<s>.rootwu`` ``water_supply/rootwu`` (ROOTWU)                  P1 trwup
+``water_supply.<s>.rootwu`` ROOTWU on the day's ``SOILPROP``                  P1 trwup
 ``spam.xtract``             ``soil_water/xtract`` (EP, XTRACT)                P4 uptake, PD1 EP
 ``soil_water.integrate``    ``soil_water/tipping_bucket.integrate``           P7
 ``crops.<s>.layers_in``     :func:`layers_in_entry` (identity)                P1 sw, P9 swe
@@ -51,8 +51,8 @@ forcing, never state: the residue record of the soil organic matter module (``MU
 ``MULCHCOVER``, ``NEWMULCH``, ``MUL_WATFAC``, ``MULCH_AM``, ``MUL_EXTFAC``: non-zero in 9 of the
 72 reference runs), the daily soil properties of ``SOILDYN``'s organic-matter update
 (:attr:`BucketForcing.soil <agrijax.processes.soil_water.bucket.BucketForcing.soil>`, only for the
-runs whose ``DLAYR``, ``DS``, ``DUL`` or ``LL`` change; the bucket, the soil evaporation, the albedo
-and ``XTRACT`` read them, ROOTWU and CERES read the static soil) and the weather's hourly mean
+runs whose ``DLAYR``, ``DS``, ``DUL`` or ``LL`` change; the bucket, the soil evaporation, the albedo,
+``XTRACT`` and ROOTWU read them, CERES reads the static soil) and the weather's hourly mean
 ``TAVG`` of ``HMET``. The harness of ``tests/integration/test_day_dssat486_free.py`` reports the
 effect of each.
 
@@ -121,6 +121,7 @@ from agrijax.models.day_dssat486_adapters import (
     canopy_from_ceres,
     layers_in,
 )
+from agrijax.models.day_dssat486_n_adapters import rootwu_day_soil
 from agrijax.models.entries import noop_entry, replay_entry
 from agrijax.processes.crop.ceres_maize import (
     CROP_PROCESSES,
@@ -160,7 +161,7 @@ from agrijax.processes.soil_water.bucket_evap import (
     soil_evaporation_soilev,
     spam_xtract,
 )
-from agrijax.processes.water_supply import RootwuParams, RootwuState, rootwu_supply
+from agrijax.processes.water_supply import RootwuParams, RootwuState
 
 __all__ = [
     "CANOPY_KEY",
@@ -333,6 +334,7 @@ def day_params(
     soil_values: str = "real4",
     rootwu: RootwuParams | None = None,
     soil_evaporation: str | Process | SoilEvaporation | None = None,
+    c4: bool = True,
 ) -> dict[str, Any]:
     """The global params of the day for one run: every module's soil from ``site`` under the
     soil-value convention ``soil_values`` (:func:`dssat_soil_values`; with ``"real4"`` the crop's
@@ -343,7 +345,9 @@ def day_params(
     evaporation the day runs (:func:`resolve_soil_evaporation`; default: the site's ``MESEV``): how it
     removes the water sets the bucket's and ``XTRACT``'s ``salus_es`` and the static
     ``SoilEvapParams.layer_removal`` the ``spam.soil_evaporation`` entry checks, so params built for
-    one implementation cannot run another silently."""
+    one implementation cannot run another silently. ``c4`` is the static ``TRATIO`` switch of SPAM
+    (:class:`~agrijax.processes.pet.spam_dssat.SpamParams`; ``True``: the C4 curve of CERES-Maize,
+    ``False``: the C3 ``RLF``/``RLFC`` branch, ``TRANS.for:241-250``)."""
     se = resolve_soil_evaporation(site.mesev if soil_evaporation is None else soil_evaporation)
     soil = _soil(site, soil_values)
     real = lambda x: jnp.asarray(dssat_soil_values(x, soil_values))  # noqa: E731
@@ -373,7 +377,7 @@ def day_params(
             mulch_active=site.mulch_on,
             layer_removal=salus,
         ),
-        "spam": SpamParams(ksevap=jnp.asarray(ksevap), ktrans=jnp.asarray(ktrans)),
+        "spam": SpamParams(ksevap=jnp.asarray(ksevap), ktrans=jnp.asarray(ktrans), c4=c4),
         "pt": PTAlbedoParams(),
         "albedo": SoilAlbedoParams(salb=real(site.salb), dul1=soil.dul[..., 0], mulch_on=one(site.mulch_on)),
         "xtract": XtractParams(dlayr=soil.dlayr, ll=soil.ll, salus_es=one(salus)),
@@ -1113,11 +1117,14 @@ def day_processes(
         "spam.mulch_evap": mulch_evap_entry(),
         "spam.soil_evaporation": soil_evaporation_entry(impl),
         "spam.transpiration": transpiration_entry(slot),
+        # ROOTWU on the day's SOILPROP (DLAYR, LL, SAT of the SOILDYN replay when the run has one, else
+        # the static soil, bit for bit): SPAM/SPAM.for:106-111, 281-283
         f"water_supply.{slot}.rootwu": bind(
-            rootwu_supply,
+            rootwu_day_soil,
             own=p["rootwu"],
             ports={"root": p["root"], "water": p["crop_water"]},
             params="rootwu",
+            forcing="soil",
             name=f"water_supply.{slot}.rootwu",
         ),
         "spam.xtract": bind(

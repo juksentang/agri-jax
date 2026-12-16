@@ -19,7 +19,9 @@ data; no DSSAT run: the reference program is not used).
 from __future__ import annotations
 
 import contextlib
+import importlib
 from pathlib import Path
+from typing import Any
 
 import jax
 import numpy as np
@@ -377,6 +379,22 @@ def _registered_sites_exact():
 
     from agrijax.core.process import registry
 
+    def module_of(site: str) -> Any:
+        # the site is ``module.function`` or, for a call inside a nested function, ``module.f.g.h``
+        # (``agrijax.processes.solutes.oxlayer._hour_loop.hour.step``): the longest importable prefix
+        parts = site.split(".")
+        for k in range(len(parts) - 1, 0, -1):
+            try:
+                return importlib.import_module(".".join(parts[:k]))
+            except ModuleNotFoundError:
+                continue
+        raise ModuleNotFoundError(site)
+
+    def exact(fn: Any) -> Any:
+        # mode="exact" over any mode the call site passes itself (a site that forwards a trace-time
+        # mode, as the oxidation layer's hour loop does, would otherwise keep it)
+        return functools.wraps(fn)(lambda *a, **k: fn(*a, **{**k, "mode": "exact"}))
+
     saved = []
     sites: set[tuple[str, str]] = set()
     try:
@@ -384,9 +402,10 @@ def _registered_sites_exact():
             for g in () if p.info is None else p.info.gradient_conventions:
                 if g.helper == "real4_store":
                     continue
-                mod = importlib.import_module(g.site.rsplit(".", 1)[0])
-                saved.append((mod, g.helper, getattr(mod, g.helper)))
-                setattr(mod, g.helper, functools.partial(getattr(mod, g.helper), mode="exact"))
+                mod = module_of(g.site)
+                if (mod, g.helper) not in {(m, h) for m, h, _ in saved}:
+                    saved.append((mod, g.helper, getattr(mod, g.helper)))
+                    setattr(mod, g.helper, exact(getattr(mod, g.helper)))
                 sites.add((g.site, g.helper))
         yield sites
     finally:
@@ -413,6 +432,14 @@ def test_the_registered_sites_are_the_whole_straight_through_derivative(exp):
     # in every mode), so the bit-for-bit equality below covers them all; no count is assumed
     root = Path(agrijax.__file__).parent
     in_source = {s for s in _quantiser_call_sites(root) if s[1] != "real4_store"}
+    # the registry holds the processes of the imported modules: the modules the maize day does not run
+    # (the soil temperature STEMP, the soil nitrogen and organic matter) register their sites only once
+    # imported, so every module with a process is imported (as the static guard of the unit tier does)
+    from tests.unit.test_process_registry import _decorated_processes
+
+    for f, _, _ in _decorated_processes(root):
+        importlib.import_module("agrijax." + f[: -len(".py")].replace("/", "."))
+
     with _registered_sites_exact() as sites:
         assert sites and sites == in_source, (sorted(sites), sorted(in_source))
         rows = fg._Rows(scen.runs, entries)  # programs traced inside the context

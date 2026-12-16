@@ -27,9 +27,10 @@ its treatment) and the published (starting) cultivar. :func:`fit_cultivar` calib
      :data:`CMA_GAIN_REL` for :data:`CMA_STALL` generations restarts from a new start point; the best
      point of the run that ended in the restart is kept as a candidate), :data:`CMA_BUDGET`
      evaluations per start;
-   * ``"staged"``: stage 1 CMA-ES on the free phenology coefficients (P1, P2, P5, PHINT) against the
-     dates and the LAI observed before the observed silking day (which the grain coefficients cannot
-     move); stage 2 CMA-ES on the free growth coefficients (G2, G3) against the other targets; stage 3
+   * ``"staged"``: stage 1 CMA-ES on the free phenology coefficients (the adapter's
+     ``DERIVATIVE_FREE``; maize: P1, P2, P5, PHINT) against the dates and the LAI observed before the
+     observed silking day (which the grain coefficients cannot move); stage 2 CMA-ES on the other free
+     coefficients of the space (maize: the growth coefficients G2, G3) against the other targets; stage 3
      joint CMA-ES on all free coefficients from the stage-2 point with a small step
      (:data:`SIGMA_STAGE3`). Every stage is derivative-free (a gradient second stage is not part of
      this interface);
@@ -56,15 +57,15 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 
+from agrijax._caller import warn_caller
 from agrijax.calib.dssat_day import (
     CROP_END,
-    CUL_ORDER,
     E_DATE,
     E_FINAL,
     E_STATUS,
@@ -75,7 +76,6 @@ from agrijax.calib.dssat_day import (
     Entry,
 )
 from agrijax.calib.methods import TRUST_SCAN, CalibrationWarning
-from agrijax.facade_execution import warn_caller
 
 __all__ = [
     "BOX_MARGIN",
@@ -130,7 +130,7 @@ INERT_RTOL = 1e-12
 #: floor of a target scale (a code observed as 0 everywhere)
 SCALE_FLOOR = 1e-12
 METHODS = ("cma", "staged", "adam")
-PHENOLOGY = ("P1", "P2", "P5", "PHINT")
+#: the CERES-Maize kernel-number and kernel-weight coefficients (the grain-number warning)
 GROWTH = ("G2", "G3")
 
 #: entries every treatment carries first (predictions for reports and the DSSAT check): silking date,
@@ -178,7 +178,7 @@ class CultivarProblem:
     simulate: Callable[[np.ndarray, np.ndarray], np.ndarray]
     treatments: list[Treatment]
     observed: list[Observed]
-    #: the published cultivar in CUL_ORDER
+    #: the published cultivar, in the order of the parameter space (CUL_ORDER for maize)
     published: np.ndarray
     #: ``theta [R, 6] -> [R, 6]``: the values a written ``.CUL`` row holds
     written: Callable[[np.ndarray], np.ndarray]
@@ -256,9 +256,10 @@ class _Evaluator:
 
 # ------------------------------------------------------------------ coordinates
 def _space() -> Any:
-    from agrijax.calib.ceres import ceres_space
+    """The default space: the CERES-Maize adapter's (:func:`agrijax.calib.ceres.space`)."""
+    from agrijax.calib.ceres import space
 
-    return ceres_space(CUL_ORDER)
+    return space()
 
 
 def _to_theta(sp: Any, z: np.ndarray) -> np.ndarray:
@@ -458,7 +459,7 @@ def _sensitivity(
 ) -> tuple[dict[str, dict[str, Any]], float]:
     """Scans of every coefficient alone at the published cultivar (module docstring)."""
     grids = []
-    for i in range(len(CUL_ORDER)):
+    for i in range(len(sp.names)):
         box = np.linspace(sp.lower[i], sp.upper[i], SCAN_BOX)
         start = np.clip(
             pub[i] * (1 + np.linspace(-START_SPREAD, START_SPREAD, SCAN_START)), sp.lower[i], sp.upper[i]
@@ -475,7 +476,7 @@ def _sensitivity(
     loss_pub = float(loss[-1])
     out: dict[str, dict[str, Any]] = {}
     k = 0
-    for n in CUL_ORDER:
+    for n in sp.names:
         f_box = loss[k : k + SCAN_BOX]
         k += SCAN_BOX
         f_start = loss[k : k + SCAN_START]
@@ -573,8 +574,21 @@ def fit_cultivar(
     seed: int = 0,
     budget: int | None = None,
     tol: float = 0.0,
+    space: Any = None,
+    plan: Callable[[Mapping[str, Any]], Any] | None = None,
+    derivative_free: Sequence[str] | None = None,
 ) -> FitResult:
     """Calibrate ``problem`` on the treatments ``calibration`` (indices; module docstring).
+
+    ``space``: the parameter space of the ``theta`` columns of ``problem`` (a
+    :class:`~agrijax.calib.space.ParamSpace`: the crop's calibration adapter's ``space()``, its
+    ``names`` the coefficient names); ``plan``: the adapter's ``gradient_plan`` (``report ->
+    GradientPlan``, method ``"adam"``). ``None``: the CERES-Maize adapter's
+    (:func:`agrijax.calib.ceres.space`, :func:`agrijax.calib.ceres.gradient_plan`: the six
+    :data:`~agrijax.calib.dssat_day.CUL_ORDER` coefficients). ``derivative_free``: the adapter's
+    ``DERIVATIVE_FREE`` (the coefficients whose event gradients are experimental; method ``"staged"``
+    fits them in stage 1 and the other coefficients of the space in stage 2); ``None``: the
+    CERES-Maize adapter's (:data:`agrijax.calib.ceres.DERIVATIVE_FREE`), restricted to the space.
 
     ``budget``: evaluations per start (CMA-ES; the staged stages scale with it) or Adam steps;
     ``None`` = :data:`CMA_BUDGET` / :data:`STAGED_BUDGET` / :data:`ADAM_STEPS`. ``tol``: a CMA-ES row
@@ -592,11 +606,14 @@ def fit_cultivar(
     if set(cal) & set(hold):
         raise ValueError(f"treatments both calibrated and held out: {sorted(set(cal) & set(hold))}")
     msgs: list[str] = []
-    sp = _space()
+    sp = _space() if space is None else space
+    cul = tuple(sp.names)
     pub = np.asarray(problem.published, dtype=float).copy()
+    if pub.shape != (len(cul),):
+        raise ValueError(f"published {pub.shape}: one value per coefficient of the space {cul}")
     outside = {
         n: (float(pub[i]), float(sp.lower[i]), float(sp.upper[i]))
-        for i, n in enumerate(CUL_ORDER)
+        for i, n in enumerate(cul)
         if not sp.lower[i] <= pub[i] <= sp.upper[i]
     }
     if outside:
@@ -614,9 +631,9 @@ def fit_cultivar(
     fixed: dict[str, str] = {}
     if isinstance(params, str):
         if params != "auto":
-            raise ValueError(f"params: 'auto' or a sequence of {CUL_ORDER}, got {params!r}")
-        wanted = list(CUL_ORDER)
-        for n in CUL_ORDER:
+            raise ValueError(f"params: 'auto' or a sequence of {cul}, got {params!r}")
+        wanted = list(cul)
+        for n in cul:
             if sens[n]["inert"]:
                 fixed[n] = "inert: the objective does not change over the MINIMA-MAXIMA box"
             elif sens[n]["flat"]:
@@ -627,10 +644,10 @@ def fit_cultivar(
             _warn(msgs, f"fixed at the published values (no information in these observations): {fixed}")
     else:
         wanted = [str(n) for n in params]
-        bad = [n for n in wanted if n not in CUL_ORDER]
+        bad = [n for n in wanted if n not in cul]
         if bad or not wanted or len(set(wanted)) != len(wanted):
-            raise ValueError(f"params {wanted}: distinct names out of {CUL_ORDER}")
-        for n in CUL_ORDER:
+            raise ValueError(f"params {wanted}: distinct names out of {cul}")
+        for n in cul:
             if n not in wanted:
                 fixed[n] = "not requested"
         weak = [n for n in wanted if sens[n]["inert"] or sens[n]["flat"]]
@@ -640,14 +657,17 @@ def fit_cultivar(
                 f"calibrating {weak} although the objective does not move with them (inert or flat); "
                 "their calibrated values carry no information",
             )
-    free = [n for n in CUL_ORDER if n in wanted and n not in fixed]
+    free = [n for n in cul if n in wanted and n not in fixed]
+    if derivative_free is None:
+        from agrijax.calib.ceres import DERIVATIVE_FREE as derivative_free
+    dfree = tuple(n for n in derivative_free if n in cul)
     trust: dict[str, Any] = {
-        "derivative_free_by_default": list(PHENOLOGY),
-        "note": "P1, P2, P5, PHINT: event gradients are experimental; derivative-free unless named",
+        "derivative_free_by_default": list(dfree),
+        "note": f"{', '.join(dfree)}: event gradients are experimental; derivative-free unless named",
     }
     # ---------------------------------------------------------------- adam: gradient plan first
     if method == "adam" and free:
-        from agrijax.calib.ceres import ceres_gradient_plan
+        from agrijax.calib.ceres import gradient_plan as ceres_plan
         from agrijax.calib.trust import TrustConfig, trust_report
 
         if problem.jax_loss is None:
@@ -657,29 +677,29 @@ def fit_cultivar(
         names = [problem.treatments[b].name for b in cal]
         # the exact counterpart is derived (level 2 judges it); the unrounded model is a diagnostic only
         rep = trust_report(
-            f, pub, sp.lower, sp.upper, CUL_ORDER, names, TrustConfig(n_scan=TRUST_SCAN), diagnostics=False
+            f, pub, sp.lower, sp.upper, cul, names, TrustConfig(n_scan=TRUST_SCAN), diagnostics=False
         )
-        plan = ceres_gradient_plan(rep)
+        gp = (ceres_plan if plan is None else plan)(rep)
         trust.update(
             {
-                "plan": plan.table(),
+                "plan": gp.table(),
                 "classes": {
                     n: {
                         t: (o["class"], o["level"], o["n_jumps"])
                         for t, o in rep["params"][n]["outputs"].items()
                     }
-                    for n in CUL_ORDER
+                    for n in cul
                 },
             }
         )
-        trusted = [n for n in free if plan.method[n] == "gradient"]
+        trusted = [n for n in free if gp.method[n] == "gradient"]
         for n in free:
             if n not in trusted:
-                fixed[n] = f"gradient not trusted ({plan.method[n]}): kept at the published value"
+                fixed[n] = f"gradient not trusted ({gp.method[n]}): kept at the published value"
         if not trusted:
             raise ValueError(
                 f"method 'adam': no free coefficient has a trusted gradient on every treatment "
-                f"({ {n: plan.method[n] for n in free} }); use method='cma'"
+                f"({ {n: gp.method[n] for n in free} }); use method='cma'"
             )
         _warn(
             msgs,
@@ -688,14 +708,14 @@ def fit_cultivar(
         free = trusted
     if not free:
         raise ValueError(f"no coefficient left to calibrate (fixed: {fixed})")
-    if set(free) & set(GROWTH) and not ({"H#AM", "G#AD"} & set(obj.codes)):
+    if set(GROWTH) <= set(cul) and set(free) & set(GROWTH) and not ({"H#AM", "G#AD"} & set(obj.codes)):
         _warn(
             msgs,
             "G2 / G3 are free but no grain number (H#AM or G#AD) is observed: yield, biomass and "
             "LAI do not separate kernel number from kernel weight, so G2 and G3 trade off along a ridge",
         )
-    dims = [CUL_ORDER.index(n) for n in free]
-    fixed_mask = np.asarray([n not in free for n in CUL_ORDER], dtype=bool)
+    dims = [cul.index(n) for n in free]
+    fixed_mask = np.asarray([n not in free for n in cul], dtype=bool)
     # ---------------------------------------------------------------- optimisation
     rng = np.random.default_rng(seed)
     th0 = _starts(sp, pub, starts, rng, first_center=True)
@@ -748,14 +768,15 @@ def fit_cultivar(
             pre = o.code == "LAID" and o.treatment in adat and e.t < adat[o.treatment]
             return is_date(o) or pre
 
-        plan = (
-            (PHENOLOGY, obj.view(problem, stage1), budgets[0], SIGMA0, True),
-            (GROWTH, obj.view(problem, lambda o: not is_date(o)), budgets[1], SIGMA0, True),
-            (CUL_ORDER, obj, budgets[2], SIGMA_STAGE3, False),
+        growth = tuple(n for n in cul if n not in dfree)
+        stages = (
+            (dfree, obj.view(problem, stage1), budgets[0], SIGMA0, True),
+            (growth, obj.view(problem, lambda o: not is_date(o)), budgets[1], SIGMA0, True),
+            (cul, obj, budgets[2], SIGMA_STAGE3, False),
         )
         z = z0.copy()
-        for k, (group, o_view, n_ev, sig, restarts_on) in enumerate(plan, start=1):
-            dd = [CUL_ORDER.index(n) for n in group if n in free]
+        for k, (group, o_view, n_ev, sig, restarts_on) in enumerate(stages, start=1):
+            dd = [cul.index(n) for n in group if n in free]
             if not dd:
                 stage[f"stage{k}"] = {"skipped": "no free coefficient"}
             else:
@@ -778,12 +799,12 @@ def fit_cultivar(
                 )
                 z = r["z_best"].copy()
                 stage[f"stage{k}"] = {
-                    "params": [CUL_ORDER[i] for i in dd],
+                    "params": [cul[i] for i in dd],
                     "evals": r["evals"].tolist(),
                     "restarts": r["restarts"].tolist(),
                 }
             if k == 1:  # stage 2 starts from the start values of the growth coefficients
-                g_dd = [CUL_ORDER.index(n) for n in GROWTH]
+                g_dd = [cul.index(n) for n in growth]
                 z[:, g_dd] = z0[:, g_dd]
             if k >= 2 and dd:  # the stage-2 and the stage-3 points are candidates
                 cand_z.append(r["candidates"])

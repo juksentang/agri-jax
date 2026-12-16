@@ -27,6 +27,12 @@ derivative-free by default (their event gradients are experimental; P2 and a low
 of the season may carry no local signal at all); the growth parameters (G2, G3, RUE) use
 gradients where the gradient-trust report passes, pair by pair (:func:`ceres_gradient_plan`): a
 (parameter, treatment) pair with jumps or zero-derivative stretches falls back to central secants.
+
+**Adapter protocol.** The crop record names this module (``agrijax.crops.MAIZE.calibration``); the
+facade and the fit read it through four names every calibration adapter provides: :data:`DEFAULT`
+(the default calibratable coefficients: the six ``MZCER048.CUL`` columns of
+``agrijax.calib.dssat_day.CUL_ORDER``), :data:`DERIVATIVE_FREE` (:data:`CERES_DERIVATIVE_FREE`),
+:func:`space` (``names=None``: :data:`DEFAULT`) and :func:`gradient_plan` (:func:`ceres_gradient_plan`).
 """
 
 from __future__ import annotations
@@ -44,24 +50,30 @@ from jaxtyping import Array
 from agrijax.core.grad import ModeBound, bind_gradient_mode
 from agrijax.core.runtime import run
 from agrijax.core.units import KG_HA_PER_G_M2
+from agrijax.crops import MAIZE
 from agrijax.processes.crop.ceres_maize import CeresMaizeState, ceres_maize_model
 from agrijax.processes.crop.ceres_maize.constants import YRDOY_SCALE
 from agrijax.sites.dssat_inputs import yrdoy_range
 
 from .space import ParamSpace, ParamSpec, non_negative, positive
-from .trust import GradientPlan, gradient_plan
+from .trust import GradientPlan
+from .trust import gradient_plan as _trust_gradient_plan
 
 __all__ = [
     "CERES_DERIVATIVE_FREE",
     "CERES_SPECS",
+    "DEFAULT",
+    "DERIVATIVE_FREE",
     "ISTAGE_MATURITY_OUT",
     "ISTAGE_SILKING_OUT",
     "CeresTreatment",
     "calib_outputs",
     "ceres_gradient_plan",
     "ceres_space",
+    "gradient_plan",
     "group_simulator",
     "pad_forcing",
+    "space",
     "stack_treatments",
 ]
 
@@ -237,4 +249,27 @@ def ceres_gradient_plan(
     :data:`CERES_DERIVATIVE_FREE` derivative-free unless named in ``allow_gradient``, the others
     by the trust report, pair by pair."""
     df = tuple(n for n in CERES_DERIVATIVE_FREE if n not in set(allow_gradient))
-    return gradient_plan(report, treatments, derivative_free=df)
+    return _trust_gradient_plan(report, treatments, derivative_free=df)
+
+
+# ------------------------------------------------------------------ the adapter protocol (crop record)
+#: the default calibratable coefficients: the ``MZCER048.CUL`` columns of the crop record
+#: (``agrijax.crops.MAIZE.cultivar``, ``agrijax.calib.dssat_day.CUL_ORDER``)
+DEFAULT: tuple[str, ...] = MAIZE.cultivar
+#: the coefficients calibrated derivative-free by default (:data:`CERES_DERIVATIVE_FREE`)
+DERIVATIVE_FREE: tuple[str, ...] = CERES_DERIVATIVE_FREE
+
+
+def space(names: Sequence[str] | None = None) -> ParamSpace:
+    """:func:`ceres_space` of ``names`` (``None``: :data:`DEFAULT`)."""
+    return ceres_space(DEFAULT if names is None else names)
+
+
+def gradient_plan(
+    report: Mapping[str, Any],
+    treatments: Mapping[str, Sequence[str]] | None = None,
+    *,
+    allow_gradient: Sequence[str] = (),
+) -> GradientPlan:
+    """:func:`ceres_gradient_plan` (the adapter protocol's name)."""
+    return ceres_gradient_plan(report, treatments, allow_gradient=allow_gradient)

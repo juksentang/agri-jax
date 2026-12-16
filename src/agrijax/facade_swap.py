@@ -48,6 +48,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agrijax.crops import MAIZE
+
 __all__ = [
     "ALTERNATIVES",
     "PROCESS",
@@ -91,9 +93,7 @@ class Alternative:
     @property
     def key(self) -> str:
         """The process registry key of the implementation (the day's building blocks take it)."""
-        from agrijax.models.day_dssat486 import SOIL_EVAPORATION_KEYS
-
-        return SOIL_EVAPORATION_KEYS[self.mesev]
+        return _evaporation_keys()[self.mesev]
 
     def __str__(self) -> str:
         return f"{self.name!r} (DSSAT MESEV = {self.mesev}: {self.method})"
@@ -120,6 +120,12 @@ ALTERNATIVES: tuple[Alternative, ...] = (
     ),
 )
 _BY_NAME = {a.name: a for a in ALTERNATIVES} | {a.mesev.lower(): a for a in ALTERNATIVES}
+
+
+def _evaporation_keys() -> dict[str, str]:
+    """``MESEV`` -> process registry key of the soil evaporations of the day the alternatives were
+    validated on: the maize record's day (:attr:`agrijax.crops.CropModel.day_model`)."""
+    return MAIZE.day_model.SOIL_EVAPORATION_KEYS
 
 
 def _listing() -> str:
@@ -155,10 +161,9 @@ def resolve(choice: Any) -> Alternative | None:
 def _by_key(key: str) -> Alternative:
     """The alternative of registry key ``key``; a registered process that is not one of them is refused."""
     from agrijax.core.process import lookup
-    from agrijax.models.day_dssat486 import SOIL_EVAPORATION_KEYS
 
     for a in ALTERNATIVES:
-        if SOIL_EVAPORATION_KEYS[a.mesev] == key:
+        if _evaporation_keys()[a.mesev] == key:
             return a
     try:
         lookup(key)

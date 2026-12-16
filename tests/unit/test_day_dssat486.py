@@ -29,6 +29,7 @@ from jaxtyping import Array
 
 from agrijax.core import run
 from agrijax.core.day import DayLagError
+from agrijax.core.ports import bind
 from agrijax.core.process import process
 from agrijax.core.state import State, field
 from agrijax.iface.contract import (
@@ -72,7 +73,7 @@ from agrijax.processes.soil_water.bucket_evap import (
     soil_evaporation_esr,
     soil_evaporation_soilev,
 )
-from agrijax.processes.water_supply import RootwuState, SoilView, rootwu_estimate
+from agrijax.processes.water_supply import RootwuState, SoilView, rootwu_estimate, rootwu_supply
 from agrijax.testing.conformance._builtin import crop as crop_case
 from agrijax.testing.conformance._builtin import day_dssat486 as layers_in_case
 
@@ -363,6 +364,65 @@ def test_rootwu_reads_yesterdays_record_and_the_ledger_closes() -> None:
     led = final["ledger"]["water"]
     assert float(led.max_abs_residual) < 1e-11, float(led.max_abs_residual)
     assert abs(float(led.closure())) < 1e-10
+
+
+def _rootwu_on(day_soil):
+    """One call of the day's ROOTWU entry and of ``water_supply/rootwu`` bound on the static params
+    (the entry before it read the day's soil) on a rooted state, with the soil forcing's day soil
+    ``day_soil`` (``None``: no ``SOILDYN`` replay)."""
+    params, forcing, state = _free_inputs()
+    ft = jax.tree_util.tree_map(lambda x: x[40], forcing)
+    ft["soil"] = ft["soil"].replace(soil=day_soil)
+    root = state["iface"]["root"][SLOT]
+    root = root.replace(
+        rlv=jnp.full_like(root.rlv, 0.5),
+        xhlai=jnp.ones_like(root.xhlai),
+        rwumx=jnp.full_like(root.rwumx, 0.03),
+    )
+    water = state["iface"]["crop_water"][SLOT]
+    water = water.replace(sw=jnp.broadcast_to(state["soil_water"].theta, water.sw.shape))
+    state = {**state, "iface": {**state["iface"], "root": {SLOT: root}, "crop_water": {SLOT: water}}}
+    key = f"water_supply.{SLOT}.rootwu"
+    static = bind(
+        rootwu_supply,
+        own=f"water_supply.{SLOT}",
+        ports={"root": f"iface.root.{SLOT}", "water": f"iface.crop_water.{SLOT}"},
+        params="rootwu",
+        name=key,
+    )
+    day = day_processes(SLOT)[key]
+    got = day(state, params, ft)
+    want = static(state, params, ft)
+    return (
+        params,
+        (got["iface"]["crop_water"][SLOT], got["water_supply"][SLOT]),
+        (
+            want["iface"]["crop_water"][SLOT],
+            want["water_supply"][SLOT],
+        ),
+    )
+
+
+def test_rootwu_reads_the_days_soilprop() -> None:
+    """ROOTWU reads DLAYR, LL, SAT of the day's SOILPROP (SPAM/SPAM.for:106-111): without a SOILDYN
+    replay, or with one equal to the static soil, the entry is ``water_supply/rootwu`` on the static
+    params bit for bit (TRWUP, RWU); a replayed LL above the static one lowers TRWUP."""
+
+    def same(a, b):
+        return all(
+            np.asarray(x).tobytes() == np.asarray(y).tobytes()
+            for x, y in ((a[0].trwup, b[0].trwup), (a[1].rwu, b[1].rwu), (a[1].tss, b[1].tss))
+        )
+
+    params, got, want = _rootwu_on(None)
+    assert float(np.sum(np.asarray(want[0].trwup))) > 0.0
+    assert same(got, want)
+    soil = params["soil"].soil
+    _, got_eq, want_eq = _rootwu_on(soil.replace())
+    assert same(got_eq, want) and same(want_eq, want)
+    _, got_up, want_up = _rootwu_on(soil.replace(ll=soil.ll + 0.01))
+    assert same(want_up, want)
+    assert float(np.sum(np.asarray(got_up[0].trwup))) < float(np.sum(np.asarray(want[0].trwup)))
 
 
 @pytest.mark.skipif(not jax.config.jax_enable_x64, reason="the thermal time is checked in float64")

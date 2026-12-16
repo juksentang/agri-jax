@@ -136,7 +136,7 @@ from typing import Any
 
 import numpy as np
 
-from agrijax.crops import MAIZE
+from agrijax.crops import MAIZE, CropModel, free_run_part, record_of
 from agrijax.facade_execution import facade_call, warn_caller
 
 __all__ = [
@@ -172,15 +172,27 @@ SERIES: dict[str, tuple[str, str]] = {
 DEFAULT_OUTPUTS: tuple[str, ...] = ("HWAM", "CWAM")
 #: line-scan points of the trust check (the calibration's own: ``agrijax.calib.fit.TRUST_SCAN``)
 SCAN_POINTS = 201
-#: the coefficients whose derivative runs through phenology events
-#: (:data:`agrijax.calib.ceres.CERES_DERIVATIVE_FREE`)
-EXPERIMENTAL: tuple[str, ...] = ("P1", "P2", "P5", "PHINT")
 #: rows (seasons) of one compiled program call; a batch is cut into equal chunks of at most this many
 CHUNK_ROWS = 512
 #: rows per (scenario, coefficient) of the side programs of :class:`_Rows`: the exact-mode derivative
 #: (1), the unrounded model's derivative and its two small-step points (3)
 _SIDE_ROWS = {"exact": 1, "unrounded": 3}
 _SERIES_RE = re.compile(r"^(LAI|CWAD|GWAD)@(\d+)$", re.IGNORECASE)
+
+
+#: the coefficients whose derivative runs through phenology events (the maize record's
+#: ``derivative_free``; provided by :func:`__getattr__` when read)
+EXPERIMENTAL: tuple[str, ...]
+
+
+def __getattr__(name: str) -> Any:
+    """``EXPERIMENTAL``: the coefficients whose derivative runs through phenology events, the maize
+    record's calibration adapter's ``DERIVATIVE_FREE`` (:attr:`agrijax.crops.CropModel.derivative_free`:
+    ``P1``, ``P2``, ``P5``, ``PHINT``); read when asked, so importing the facade imports no JAX. A result
+    labels the derivative-free set of its own crop."""
+    if name == "EXPERIMENTAL":
+        return MAIZE.derivative_free
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # ------------------------------------------------------------------------------ outputs
@@ -220,9 +232,10 @@ N_END_ENTRIES = 2
 
 def _entries(names: Sequence[str], run: Any) -> list[Any]:
     """The simulator entries of ``names`` on ``run``, then the end of the crop (``CROP_END`` date) and
-    the end status (for the matured flag; season readout, :mod:`agrijax.calib.dssat_day`)."""
-    from agrijax.calib.dssat_day import CROP_END, E_DATE, E_DAY, E_FINAL, E_STATUS, OUT_NAMES, Entry
-
+    the end status (for the matured flag; the season readout of the run's crop record,
+    :attr:`agrijax.crops.CropModel.readout`: :mod:`agrijax.calib.dssat_day` for maize)."""
+    ro = record_of(run).readout
+    end_values = free_run_part(run).end_values
     ents = []
     for n in names:
         if "@" in n:
@@ -233,12 +246,11 @@ def _entries(names: Sequence[str], run: Any) -> list[Any]:
                     f"{n}: day {t} from the start of the simulation is after the end of the season "
                     f"({run.n_days} days)"
                 )
-            ents.append(Entry(E_DAY, OUT_NAMES.index(SERIES[series][0]), t))
+            ents.append(ro.Entry(ro.E_DAY, ro.OUT_NAMES.index(SERIES[series][0]), t))
         else:
-            out = {"HWAM": "gwad", "CWAM": "cwad", "H#AM": "g_ad"}[n]
-            ents.append(Entry(E_FINAL, OUT_NAMES.index(out)))
-    ents.append(Entry(E_DATE, CROP_END))
-    ents.append(Entry(E_STATUS, 0))
+            ents.append(ro.Entry(ro.E_FINAL, ro.OUT_NAMES.index(end_values[n])))
+    ents.append(ro.Entry(ro.E_DATE, ro.CROP_END))
+    ents.append(ro.Entry(ro.E_STATUS, 0))
     return ents
 
 
@@ -257,13 +269,16 @@ class _Rows:
     :data:`~agrijax.calib.dssat_day.GRADIENT_MODE`) on equal chunks, sharded over the JAX devices.
     Calling it returns ``(y, dy)`` ``[rows, entries]``; a zero tangent gives the plain forward values."""
 
-    def __init__(self, runs: Sequence[Any], entries: Sequence[Sequence[Any]]) -> None:
+    def __init__(
+        self, runs: Sequence[Any], entries: Sequence[Sequence[Any]], crop: CropModel = MAIZE
+    ) -> None:
         import jax
 
-        from agrijax.calib.dssat_day import GRADIENT_MODE, DaySimulator
         from agrijax.core.grad import bind_gradient_mode, bind_unrounded
 
-        self.sim = DaySimulator(list(runs), [list(e) for e in entries])
+        self.crop = crop
+        self.gradient_mode = mode = crop.readout.GRADIENT_MODE
+        self.sim = crop.day_simulator(list(runs), [list(e) for e in entries])
         if len(self.sim.groups) != 1:
             raise ValueError("the scenarios must share one soil layering and one evaporation method")
         (self.group,) = self.sim.groups
@@ -275,10 +290,10 @@ class _Rows:
             return jax.jvp(lambda th: fn(inputs, tab, th, tid), (theta,), (tan,))
 
         self._bound = {
-            GRADIENT_MODE: bind_gradient_mode(forward_and_tangent, GRADIENT_MODE),
+            mode: bind_gradient_mode(forward_and_tangent, mode),
             "exact": bind_gradient_mode(forward_and_tangent, "exact"),
             # the unrounded model (every quantiser the identity), in the straight-through mode
-            "unrounded": bind_gradient_mode(bind_unrounded(forward_and_tangent), GRADIENT_MODE),
+            "unrounded": bind_gradient_mode(bind_unrounded(forward_and_tangent), mode),
         }
         self._programs: dict[tuple[str, int], Any] = {}
         self.compile_s = 0.0
@@ -294,15 +309,13 @@ class _Rows:
             import jax
             import jax.numpy as jnp
 
-            from agrijax.calib.dssat_day import CUL_ORDER
-
             sim = self.sim
             jf = jax.jit(
                 self._bound[mode],
                 in_shardings=(sim.rep, sim.rep, sim.bsh, sim.bsh, sim.bsh),
                 out_shardings=(sim.bsh, sim.bsh),
             )
-            k = len(CUL_ORDER)
+            k = len(self.crop.cultivar)
             args = (
                 sim.inputs[self.group],
                 sim.tables[self.group],
@@ -316,9 +329,7 @@ class _Rows:
         return self._programs[(mode, n)]
 
     def __call__(self, theta: np.ndarray, tan: np.ndarray, scn: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        from agrijax.calib.dssat_day import GRADIENT_MODE
-
-        return self.evaluate(theta, tan, scn, GRADIENT_MODE)
+        return self.evaluate(theta, tan, scn, self.gradient_mode)
 
     def exact(self, theta: np.ndarray, tan: np.ndarray, scn: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """As calling the rows, with the derivative of the ``exact`` gradient mode: the derivative
@@ -337,8 +348,6 @@ class _Rows:
     ) -> tuple[np.ndarray, np.ndarray]:
         import jax
 
-        from agrijax.calib.dssat_day import CUL_ORDER
-
         theta = np.asarray(theta, dtype=np.float64)
         tan = np.asarray(tan, dtype=np.float64)
         scn = np.asarray(scn, dtype=np.int64)
@@ -352,7 +361,7 @@ class _Rows:
             # the exact rows are the AD rows only (one per scenario and coefficient), the unrounded rows
             # those and the two small-step points: one program size for every call of these rows,
             # whatever coefficients a call asks for
-            rows_max = _SIDE_ROWS[mode] * len(CUL_ORDER) * len(self.local)
+            rows_max = _SIDE_ROWS[mode] * len(self.crop.cultivar) * len(self.local)
             size = max(size, min(cap, self.sim._pad(rows_max)))
         y = np.zeros((n, self.n_entries))
         dy = np.zeros((n, self.n_entries))
@@ -546,14 +555,20 @@ def _analyse(
 
 
 def _labels(
-    raw: Mapping[str, Any], params: Sequence[str], out_names: Sequence[str], scn_names: Sequence[str]
+    raw: Mapping[str, Any],
+    params: Sequence[str],
+    out_names: Sequence[str],
+    scn_names: Sequence[str],
+    crop: CropModel = MAIZE,
 ) -> tuple[np.ndarray, dict[str, str], dict[str, list[str]]]:
     """Per-pair labels ``[S, E, P]`` and per-parameter labels / reasons, from the calibration's own
-    :func:`~agrijax.calib.ceres.ceres_gradient_plan` on the classes and levels of ``raw``: a pair is
-    ``validated`` where the plan differentiates it by AD, ``experimental`` for the phenology
-    coefficients, ``falls back`` otherwise; a coefficient is ``validated`` when the plan says
+    plan (the crop's calibration adapter's ``gradient_plan``: :func:`~agrijax.calib.ceres.ceres_gradient_plan`
+    for maize) on the classes and levels of ``raw``: a pair is ``validated`` where the plan
+    differentiates it by AD, ``experimental`` for the adapter's ``DERIVATIVE_FREE`` (the phenology
+    coefficients), ``falls back`` otherwise; a coefficient is ``validated`` when the plan says
     ``gradient`` (AD on every output of every scenario)."""
-    from agrijax.calib.ceres import CERES_DERIVATIVE_FREE, ceres_gradient_plan
+    adapter = crop.adapter
+    derivative_free, gradient_plan = adapter.DERIVATIVE_FREE, adapter.gradient_plan
 
     s_n, e_n, _ = raw["class"].shape
     keys = [(s, e) for s in range(s_n) for e in range(e_n)]
@@ -574,9 +589,9 @@ def _labels(
             for i, p in enumerate(params)
         },
     }
-    pair = ceres_gradient_plan(rep)  # every (scenario, output) its own group: the pair
+    pair = gradient_plan(rep)  # every (scenario, output) its own group: the pair
     groups = {sn: [f"{sn}/{o}" for o in out_names] for sn in scn_names}
-    plan = ceres_gradient_plan(rep, groups)
+    plan = gradient_plan(rep, groups)
     lab = np.empty(raw["class"].shape, dtype=object)
     for i, p in enumerate(params):
         for b, (s, e) in enumerate(keys):
@@ -584,14 +599,14 @@ def _labels(
                 LABEL_VALIDATED
                 if pair.use_ad[b, i]
                 else LABEL_EXPERIMENTAL
-                if p in CERES_DERIVATIVE_FREE
+                if p in derivative_free
                 else LABEL_FALLBACK
             )
     trust = {
         p: LABEL_VALIDATED
         if plan.method[p] == "gradient"
         else LABEL_EXPERIMENTAL
-        if p in CERES_DERIVATIVE_FREE
+        if p in derivative_free
         else LABEL_FALLBACK
         for p in params
     }
@@ -599,10 +614,12 @@ def _labels(
 
 
 # ------------------------------------------------------------------------------ results
-_NOTE = (
-    "Derivatives through phenology events (P1, P2, P5, PHINT) are experimental; "
-    "'validated gradient' holds at this point and at the scan's resolution."
-)
+def _note(crop: CropModel) -> str:
+    """The note of a result's text: the crop's derivative-free set is experimental."""
+    return (
+        f"Derivatives through phenology events ({', '.join(crop.derivative_free)}) are experimental; "
+        "'validated gradient' holds at this point and at the scan's resolution."
+    )
 
 
 @dataclass
@@ -638,9 +655,13 @@ class Gradient:
     reasons: dict[str, list[str]] = field(default_factory=dict)
     timing: dict[str, Any] = field(default_factory=dict)
     scan_points: int = SCAN_POINTS
+    #: the crop record of the treatment (its derivative-free set is labelled experimental)
+    crop: CropModel = field(default=MAIZE, repr=False)
 
     def __str__(self) -> str:
-        return _text(f"d output / d coefficient, {self.treatment}", self.table, self.trust, self.timing)
+        return _text(
+            f"d output / d coefficient, {self.treatment}", self.table, self.trust, self.timing, crop=self.crop
+        )
 
     def plot(self, **kw: Any) -> Any:
         """A bar chart of the normalised sensitivities (:attr:`table` ``sensitivity``), one panel per
@@ -672,6 +693,8 @@ class Sensitivity:
     reasons: dict[str, list[str]] = field(default_factory=dict)
     timing: dict[str, Any] = field(default_factory=dict)
     scan_points: int = SCAN_POINTS
+    #: the crop record of the scenarios (its derivative-free set is labelled experimental)
+    crop: CropModel = field(default=MAIZE, repr=False)
 
     @property
     def summary(self) -> Any:
@@ -679,6 +702,7 @@ class Sensitivity:
         import pandas as pd
 
         t = self.table
+        experimental = self.crop.derivative_free
         rows = []
         for (o, p), g in t.groupby(["output", "param"], sort=False):
             lab = set(g["trust"])
@@ -693,7 +717,7 @@ class Sensitivity:
                     "mean sensitivity": float(g["sensitivity"].mean()),
                     "validated": int((g["trust"] == LABEL_VALIDATED).sum()),
                     "trust": LABEL_EXPERIMENTAL
-                    if p in EXPERIMENTAL
+                    if p in experimental
                     else LABEL_VALIDATED
                     if lab == {LABEL_VALIDATED}
                     else LABEL_FALLBACK,
@@ -718,6 +742,7 @@ class Sensitivity:
                 "validated",
                 "trust",
             ),
+            crop=self.crop,
         )
 
     def plot(self, **kw: Any) -> Any:
@@ -733,6 +758,7 @@ def _text(
     trust: Mapping[str, str],
     timing: Mapping[str, Any],
     cols: Sequence[str] | None = None,
+    crop: CropModel = MAIZE,
 ) -> str:
     cols = cols or ("output", "param", "value", "derivative", "unit", "sensitivity", "trust")
     shown = table[[c for c in cols if c in table.columns]]
@@ -743,7 +769,7 @@ def _text(
             f"{timing.get('rows', 0)} model runs: compile {timing.get('compile_s', 0.0):.1f} s, "
             f"run {timing.get('run_s', 0.0):.2f} s"
         )
-    lines.append(_NOTE)
+    lines.append(_note(crop))
     return "\n".join(lines)
 
 
@@ -784,12 +810,11 @@ def _tables(
     idx: Sequence[int],
     scn_rows: Sequence[Mapping[str, Any]],
     matured: np.ndarray,
+    crop: CropModel = MAIZE,
 ) -> Any:
     import pandas as pd
 
-    from agrijax.calib.ceres import CERES_SPECS
-    from agrijax.calib.dssat_day import CUL_ORDER
-
+    units = [sp.unit for sp in crop.adapter.space(crop.cultivar).specs]  # in the cultivar's order
     rows = []
     for s, sr in enumerate(scn_rows):
         for e, o in enumerate(out_names):
@@ -807,7 +832,7 @@ def _tables(
                         "param": p,
                         "value": y,
                         "derivative": der,
-                        "unit": f"{_output_unit(o)} per ({CERES_SPECS[CUL_ORDER[idx[i]]].unit})",
+                        "unit": f"{_output_unit(o)} per ({units[idx[i]]})",
                         "sensitivity": der * float(raw["width"][i]) / y if y != 0.0 else np.nan,
                         "elasticity": der * theta / y if y != 0.0 else np.nan,
                         "source": "central difference" if fall else "AD",
@@ -856,18 +881,19 @@ def _scenario_name(row: Mapping[str, Any]) -> str:
     return f"{row['year']} {row['sowing_shift']:+d} d" if "year" in row else "season"
 
 
-def _point(published: Mapping[str, float], cultivar: Mapping[str, float] | None) -> np.ndarray:
-    from agrijax.calib.dssat_day import CUL_ORDER
-
+def _point(
+    published: Mapping[str, float], cultivar: Mapping[str, float] | None, crop: CropModel = MAIZE
+) -> np.ndarray:
+    names = crop.cultivar
     vals = dict(published)
     for n, v in (cultivar or {}).items():
-        if n not in CUL_ORDER:
-            raise ValueError(f"unknown cultivar coefficient {n!r}; known: {list(CUL_ORDER)}")
+        if n not in names:
+            raise ValueError(f"unknown cultivar coefficient {n!r}; known: {list(names)}")
         arr = np.asarray(v, dtype=float)
         if arr.ndim != 0:
             raise ValueError(f"cultivar[{n!r}]: one value per coefficient (got shape {arr.shape})")
         vals[n] = float(arr)
-    return np.asarray([vals[n] for n in CUL_ORDER], dtype=float)
+    return np.asarray([vals[n] for n in names], dtype=float)
 
 
 def _run(
@@ -880,33 +906,32 @@ def _run(
     params: Sequence[str] | str,
     cultivar: Mapping[str, float] | None,
     scan_points: int,
+    crop: CropModel = MAIZE,
 ) -> tuple[Any, dict[str, str], dict[str, list[str]], dict[str, Any], dict[str, float]]:
-    from agrijax.calib.ceres import ceres_space
-    from agrijax.calib.dssat_day import CUL_ORDER
     from agrijax.calib.trust import TrustConfig
 
+    names = crop.cultivar
     out_names = _parse_outputs(outputs)
-    idx = _parse_params(params, CUL_ORDER)
-    p_names = [CUL_ORDER[i] for i in idx]
+    idx = _parse_params(params, names)
+    p_names = [names[i] for i in idx]
     if int(scan_points) < 3:
         raise ValueError("scan_points must be at least 3")
     cfg = TrustConfig(n_scan=int(scan_points))
-    x = _point(published, cultivar)
+    x = _point(published, cultivar, crop)
     rows = _cached(
-        owner, (key, tuple(out_names)), lambda: _Rows(runs, [_entries(out_names, r) for r in runs])
+        owner, (key, tuple(out_names)), lambda: _Rows(runs, [_entries(out_names, r) for r in runs], crop)
     )
-    sp = ceres_space(CUL_ORDER)
+    sp = crop.adapter.space(names)
     c0, r0 = rows.compile_s, rows.run_s
     t0 = time.perf_counter()
     raw = _analyse(
         rows, x, idx, sp.lower, sp.upper, len(runs), len(out_names), cfg, rows.exact, rows.unrounded
     )
-    from agrijax.calib.dssat_day import END_MATURED
-
-    matured = raw["extra"][:, 1] == END_MATURED  # the end status (last entry): ISTAGE 10 on a real day
+    # the end status (last entry): the maturity stage (ISTAGE 10 for maize) on a real day
+    matured = raw["extra"][:, 1] == crop.readout.END_MATURED
     names_s = [_scenario_name(r) for r in scn_rows]
-    lab, trust, reasons = _labels(raw, p_names, out_names, names_s)
-    table = _tables(raw, lab, p_names, out_names, x, idx, scn_rows, matured)
+    lab, trust, reasons = _labels(raw, p_names, out_names, names_s, crop)
+    table = _tables(raw, lab, p_names, out_names, x, idx, scn_rows, matured, crop)
     if not matured.all():
         late = [int(i) for i in np.nonzero(~matured)[0]]
         warn_caller(
@@ -922,7 +947,7 @@ def _run(
             len(runs) * len(idx) * (5 + 2 * (len(cfg.fd_small_steps) + len(cfg.fd_large_steps)) + cfg.n_scan)
         ),
     }
-    point = dict(zip(CUL_ORDER, x.tolist(), strict=True))
+    point = dict(zip(names, x.tolist(), strict=True))
     return table, trust, reasons, timing, point
 
 
@@ -964,6 +989,7 @@ def gradient(
     require_default_options("exp.gradient")
     trno = experiment._trno(treatment)
     x = experiment.inputs(trno, soil_evaporation)
+    crop = experiment.crop
     key = ("gradient", trno, facade_swap.swap_code(experiment, trno, soil_evaporation))
     table, trust, reasons, timing, point = _run(
         experiment,
@@ -975,9 +1001,11 @@ def gradient(
         params,
         cultivar,
         scan_points,
+        crop,
     )
     table = table.drop(columns=["matured"]) if bool(table["matured"].all()) else table
-    return Gradient(f"{experiment.name}_t{trno:02d}", point, table, trust, reasons, timing, int(scan_points))
+    name = f"{experiment.name}_t{trno:02d}"
+    return Gradient(name, point, table, trust, reasons, timing, int(scan_points), crop)
 
 
 @facade_call
@@ -1016,5 +1044,8 @@ def sensitivity(
         params,
         cultivar,
         scan_points,
+        scenarios.crop,
     )
-    return Sensitivity(scenarios.treatment, point, table, trust, reasons, timing, int(scan_points))
+    return Sensitivity(
+        scenarios.treatment, point, table, trust, reasons, timing, int(scan_points), scenarios.crop
+    )
