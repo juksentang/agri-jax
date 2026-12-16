@@ -19,6 +19,8 @@ from agrijax.core.state import Forcing, State, field
 __all__ = [
     "EVAPORATION_DEMAND_FIELDS",
     "DailyWeather",
+    "DssatHourlyWeather",
+    "DssatSoilTemperature",
     "EvaporationRecord",
     "HourlyWeather",
     "PETFluxes",
@@ -163,6 +165,110 @@ class HourlyWeather(Forcing):
 
     tair: Array = field(
         unit="degC", dims=("T", "hour"), fortran_name="HRT", description="hourly air temperature"
+    )
+
+
+class DssatSoilTemperature(State):
+    """Soil temperature on the DSSAT soil layers (``iface.soil_temp_dssat``): ``ST`` and ``SRFTEMP``
+    of DSSAT-CSM ``STEMP``, written first in ``SPAM`` RATE and read the same day by the crop
+    (``PHENOL``). P14's :class:`SoilTemperature` holds the RZWQM2 soil-node grid; this record is the
+    same quantity on the ``DLAYR`` layers (no surface layer 0), so a DSSAT day binds it under a path
+    of its own.
+
+    Source: DSSAT-CSM v4.8.6.0 SPAM/STEMP.for (SOILT, lines 354-363), SPAM/SPAM.for:252-265, BSD-3.
+    """
+
+    st: Array = field(
+        unit="degC",
+        description="soil temperature of each layer",
+        fortran_name="ST",
+        dims=("n_layer",),
+        grid="dssat_layers",
+    )
+    srftemp: Array = field(
+        unit="degC",
+        description="temperature of the soil surface litter layer",
+        fortran_name="SRFTEMP",
+        dims=(),
+    )
+
+    @classmethod
+    def constant(cls, n_layer: int, value: Any, dtype: Any = None) -> DssatSoilTemperature:
+        """A uniform profile at ``value`` degC (fixtures; ``STEMP`` initialises ``ST = TAVG``)."""
+        v = jnp.asarray(value, dtype=dtype if dtype is not None else jnp.result_type(float))
+        return cls(st=jnp.broadcast_to(v, (n_layer,)), srftemp=v)
+
+
+class DssatHourlyWeather(Forcing):
+    """The hourly weather DSSAT-CSM ``HMET`` derives from the daily record (P16 ``forcing.hourly`` of
+    a DSSAT day): air temperature, radiation, PAR and its diffuse fractions, sun position, humidity
+    and wind for the 24 whole hours, and the daily means of the hourly temperature. Filled by
+    :func:`agrijax.forcing.dssat_hourly.dssat_hourly_weather` inside the traced program, so it is
+    differentiable with respect to the daily weather. :class:`HourlyWeather` (the RZWQM2 generator)
+    stays as it is.
+
+    Source: DSSAT-CSM v4.8.6.0 Weather/HMET.for (HMET, HANG, HTEMP, HRAD, FRACD, HPAR, HWIND), BSD-3.
+    """
+
+    tairhr: Array = field(
+        unit="degC", dims=("T", "hour"), fortran_name="TAIRHR", description="hourly air temperature"
+    )
+    tgro: Array = field(
+        unit="degC",
+        dims=("T", "hour"),
+        fortran_name="TGRO",
+        description="hourly growth temperature (TAIRHR away from the energy balance, MEEVP /= Z)",
+    )
+    radhr: Array = field(
+        unit="W m-2", dims=("T", "hour"), fortran_name="RADHR", description="hourly global solar radiation"
+    )
+    parhr: Array = field(
+        unit="-",
+        dims=("T", "hour"),
+        fortran_name="PARHR",
+        description="hourly photosynthetically active photon flux, umol m-2 s-1 (no mol in the grammar)",
+    )
+    frdifp: Array = field(
+        unit="-", dims=("T", "hour"), fortran_name="FRDIFP", description="hourly diffuse fraction of PAR"
+    )
+    frdifr: Array = field(
+        unit="-",
+        dims=("T", "hour"),
+        fortran_name="FRDIFR",
+        description="hourly diffuse fraction of the global radiation",
+    )
+    azzon: Array = field(
+        unit="deg",
+        dims=("T", "hour"),
+        fortran_name="AZZON",
+        description="hourly solar azimuth, +/- from south (0 at solar noon)",
+    )
+    beta: Array = field(
+        unit="deg",
+        dims=("T", "hour"),
+        fortran_name="BETA",
+        description="hourly solar elevation (at least 1 deg when positive)",
+    )
+    rhumhr: Array = field(
+        unit="%", dims=("T", "hour"), fortran_name="RHUMHR", description="hourly relative humidity"
+    )
+    windhr: Array = field(
+        unit="m s-1", dims=("T", "hour"), fortran_name="WINDHR", description="hourly wind speed"
+    )
+    tgroav: Array = field(
+        unit="degC", dims=("T",), fortran_name="TGROAV", description="mean of the 24 hourly temperatures"
+    )
+    tgrody: Array = field(
+        unit="degC",
+        dims=("T",),
+        fortran_name="TGRODY",
+        description="mean of the hourly temperatures between sunrise and sunset",
+    )
+    par: Array = field(
+        unit="-",
+        dims=("T",),
+        fortran_name="PAR",
+        description="daily PAR after HMET, mol m-2 d-1 (2 SRAD where the weather has none; no mol unit)",
     )
 
 

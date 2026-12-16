@@ -89,6 +89,8 @@ if TYPE_CHECKING:
     )
     from .surface import (
         DailyWeather,
+        DssatHourlyWeather,
+        DssatSoilTemperature,
         HourlyWeather,
         PETFluxes,
         ResidueRecord,
@@ -114,6 +116,8 @@ __all__ = [
     "DailyWeather",
     "DayEntry",
     "DrainControl",
+    "DssatHourlyWeather",
+    "DssatSoilTemperature",
     "FieldSpec",
     "HourlyWeather",
     "NodeNUptake",
@@ -174,6 +178,8 @@ _WHERE: dict[str, str] = {
     **dict.fromkeys(
         (
             "DailyWeather",
+            "DssatHourlyWeather",
+            "DssatSoilTemperature",
             "HourlyWeather",
             "PETFluxes",
             "ResidueRecord",
