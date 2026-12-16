@@ -1,0 +1,12 @@
+*SOILS: synthetic soil profile for the nitrogen calibration tests
+
+*NC00000001 NCAL        SL     100 synthetic loam, made-up values
+@SITE        COUNTRY          LAT     LONG SCS FAMILY
+ Nowhere     Test       30.000  -82.000 synthetic
+@ SCOM  SALB  SLU1  SLDR  SLRO  SLNF  SLPF  SMHB  SMPX  SMKE
+    BN  0.13   6.0  0.50  70.0  1.00  1.00 IB001 IB001 IB001
+@  SLB  SLMH  SLLL  SDUL  SSAT  SRGF  SSKS  SBDM  SLOC  SLCL  SLSI  SLCF  SLNI  SLHW  SLHB  SCEC  SADC
+    10   -99 0.090 0.230 0.390 1.000  2.00  1.35  1.10  15.0  25.0   0.0  0.11   6.2   -99   9.0   -99
+    30   -99 0.100 0.240 0.400 0.700  1.50  1.40  0.70  18.0  25.0   0.0  0.07   6.3   -99   8.0   -99
+    60   -99 0.110 0.250 0.400 0.400  1.00  1.45  0.40  20.0  25.0   0.0  0.04   6.4   -99   7.0   -99
+   100   -99 0.120 0.260 0.410 0.200  0.80  1.50  0.20  22.0  25.0   0.0  0.02   6.5   -99   6.0   -99

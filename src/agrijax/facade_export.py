@@ -70,9 +70,8 @@ from typing import Any, NamedTuple
 import numpy as np
 
 import agrijax
-from agrijax.crops import MAIZE
+from agrijax.crops import MAIZE, CropModel
 from agrijax.dssat import (
-    CULTIVAR,
     DAILY,
     SUMMARY,
     BatchResult,
@@ -81,12 +80,14 @@ from agrijax.dssat import (
     Scenarios,
     Season,
 )
+from agrijax.facade_nitrogen import DAILY_N, DSSAT_DAILY_N, SUMMARY_N
 
 __all__ = [
     "DSSAT_NAMES",
     "NOT_DSSAT_OUT",
     "OUT_NOT_WRITTEN",
     "SERIES",
+    "SERIES_N",
     "read_csv",
     "to_frame",
     "to_pandas",
@@ -107,6 +108,11 @@ class _Series(NamedTuple):
 
 def _daily_text(key: str) -> tuple[str, str]:
     name, _, rest = DAILY[key].partition(" [")
+    return name, rest.rstrip("]")
+
+
+def _n_daily_text(key: str) -> tuple[str, str]:
+    name, _, rest = DAILY_N[key].partition(" [")
     return name, rest.rstrip("]")
 
 
@@ -132,6 +138,10 @@ SERIES: dict[str, _Series] = {
     "dttd": _Series("DTTD", "PlantGro.OUT", "thermal time of the day", "degC d"),
     "swtd": _Series("SWTD", "SoilWat.OUT", *_daily_text("swtd")),
 }
+#: the nitrogen series of a season with nitrogen on (:data:`agrijax.facade_nitrogen.DAILY_N`, in its
+#: daily table), as :data:`SERIES`: exported to pandas, xarray and the CSV files after the series of
+#: :data:`SERIES`; :func:`write_dssat_out` does not write them (no ``PlantN.OUT`` / ``SoilNi.OUT`` layout)
+SERIES_N: dict[str, _Series] = {k: _Series(f[1], f[0], *_n_daily_text(k)) for k, f in DSSAT_DAILY_N.items()}
 #: Agri-JAX series name -> DSSAT column name
 DSSAT_NAMES: dict[str, str] = {k: v.dssat for k, v in SERIES.items()}
 #: the end-of-season columns of ``Summary.OUT`` an export writes, in their order there
@@ -145,6 +155,11 @@ _SUMMARY_TEXT = {
     "HDAT": "harvest date, YYYYDDD",
     "CWAM": "tops weight at maturity [kg ha-1]",
     "HWAM": "grain yield at maturity [kg ha-1]",
+    "NUCM": "nitrogen uptake at maturity [kg N ha-1]",
+    "CNAM": "tops nitrogen at maturity [kg N ha-1]",
+    "GNAM": "grain nitrogen at maturity [kg N ha-1]",
+    "NIAM": "inorganic soil nitrogen at maturity [kg N ha-1]",
+    "NLCM": "nitrogen leached, season [kg N ha-1]",
 }
 #: the sentence every written file carries in its header
 NOT_DSSAT_OUT = (
@@ -152,18 +167,27 @@ NOT_DSSAT_OUT = (
     "fixed-width layout, *RUN blocks and rounding are not reproduced here (write_dssat_out writes that "
     "layout; those files, too, are written by Agri-JAX and not produced by the DSSAT program)"
 )
-_AGRIJAX_SOURCE = (
-    "Agri-JAX, translated from the DSSAT-CSM v4.8.6 source code (BSD-3; notice retained) into pure JAX "
-    "process functions, and validated against DSSAT-CSM outputs; the DSSAT-CSM v4.8.6 "
-    f"{MAIZE.name.lower()} model ({MAIZE.implementation}), nitrogen off"
-)
+
+
+def _agrijax_source(crop: CropModel) -> str:
+    """The ``SOURCE`` text of an Agri-JAX run of ``crop``."""
+    return (
+        "Agri-JAX, translated from the DSSAT-CSM v4.8.6 source code (BSD-3; notice retained) into pure JAX "
+        "process functions, and validated against DSSAT-CSM outputs; the DSSAT-CSM v4.8.6 "
+        f"{crop.name.lower()} model ({crop.implementation}), nitrogen off"
+    )
+
+
+#: the ``SOURCE`` text of an Agri-JAX maize run
+_AGRIJAX_SOURCE = _agrijax_source(MAIZE)
 _DSSAT_SOURCE = (
     "a DSSAT-CSM v4.8.6.0 (dscsm048) run, its PlantGro.OUT / SoilWat.OUT / Summary.OUT values re-tabulated "
     "by Agri-JAX"
 )
 _KEY = re.compile(r"^(?P<exp>.+)_t(?P<n>\d+)$")
-#: ``ISTAGE`` code of the emergence stage in a season's stage output (the first day it holds is EDAT)
-_EMERGENCE_STAGE = 1
+#: ``ISTAGE`` code of the emergence stage in a maize season's stage output (the first day it holds is
+#: EDAT); a season reads its own crop's (:meth:`agrijax.crops.CropModel.stage`)
+_EMERGENCE_STAGE = MAIZE.stage("EDAT")
 #: the date columns of a summary (``YYYYDDD`` integers)
 _DATES = ("SDAT", "PDAT", "EDAT", "ADAT", "MDAT", "HDAT")
 
@@ -200,6 +224,8 @@ class _Run:
     sdat: int | None = None
     edat: int | None = None
     hdat: int | None = None
+    #: the crop record of the run (crop code, model and name of the run header)
+    crop: CropModel = MAIZE
 
 
 def _identity(key: str, inputs: Any) -> tuple[str, int | None]:
@@ -252,10 +278,13 @@ def _season_dates(obj: Any, daily: Any) -> tuple[int | None, int | None, int | N
     if hdat is not None and not (len(days) and days[-1] == hdat):
         hdat = None
     edat = None
-    stage = None if not getattr(obj, "outputs", None) else obj.outputs.get("istage")
+    crop = getattr(obj, "crop", MAIZE)
+    part = getattr(getattr(obj, "inputs", None), "part", None)
+    out_name = "istage" if part is None else part.stage_output
+    stage = None if not getattr(obj, "outputs", None) else obj.outputs.get(out_name)
     if stage is not None:
         st = np.asarray(stage, dtype=float).reshape(len(stage), -1)[:, 0][: len(days)]
-        hit = np.nonzero(st == _EMERGENCE_STAGE)[0]
+        hit = np.nonzero(st == crop.stage("EDAT"))[0]
         edat = _finite_date(days[hit[0]]) if hit.size else None
     return sdat, edat, hdat
 
@@ -291,6 +320,7 @@ def _run(obj: Season | Reference, full: bool) -> _Run:
         sdat,
         edat,
         hdat,
+        getattr(obj, "crop", MAIZE),
     )
 
 
@@ -484,19 +514,20 @@ def to_xarray(obj: Any, *, full: bool = False) -> Any:
         "precision": ("season", [r.precision for r in runs]),
         "mesev": ("season", [r.mesev for r in runs]),
     }
-    for c in CULTIVAR:
+    for c in _cultivar_names(runs):
         if any(c in r.cultivar for r in runs):
             coords[c] = ("season", np.asarray([r.cultivar.get(c, np.nan) for r in runs], dtype=float))
     final = [c for c in SUMMARY_ORDER if c != "PDAT" and (c in SUMMARY or any(c in r.summary for r in runs))]
+    final += [c for c in SUMMARY_N if any(c in r.summary for r in runs)]  # nitrogen on
     data: dict[str, Any] = {k: (("season", "day"), v) for k, v in series.items()}
     for c in final:
         data[c] = ("season", np.asarray([r.summary.get(c, np.nan) for r in runs], dtype=float))
     ds = xr.Dataset(data, coords=coords)
     for k in names:
-        s = SERIES.get(k)
+        s = SERIES.get(k) or SERIES_N.get(k)
         if s is not None:
             ds[k].attrs = {
-                "long_name": s.long_name,
+                "long_name": _long_name(k, runs),
                 "units": s.units,
                 "dssat_name": s.dssat,
                 "dssat_file": s.file,
@@ -540,13 +571,14 @@ def _dssat_daily(runs: list[_Run]) -> Any:
         dap = _dap(r)
         if dap is not None:  # PlantGro.OUT starts on the planting day; the days before it get 0
             cols["DAP"] = np.maximum(dap, 0)
-        for k, s in SERIES.items():
+        for k, s in {**SERIES, **SERIES_N}.items():
             if k in r.daily.columns:
                 cols[s.dssat] = r.daily[k].to_numpy(dtype=float)
         frames.append(pd.DataFrame(cols))
     d = pd.concat(frames, ignore_index=True)
     lead = ["RUNNO", "TRNO", "YEAR", "DOY", "DAP"]
-    order = [c for c in lead if c in d.columns] + [s.dssat for s in SERIES.values() if s.dssat in d.columns]
+    order = [c for c in lead if c in d.columns]
+    order += [s.dssat for s in {**SERIES, **SERIES_N}.values() if s.dssat in d.columns]
     return d[order]
 
 
@@ -579,7 +611,8 @@ def _summary_frame(runs: list[_Run]) -> Any:
         if c not in d.columns:
             d[c] = np.nan
     summary = [c for c in SUMMARY_ORDER if c in SUMMARY or (c in d.columns and bool(d[c].notna().any()))]
-    coef = [c for c in CULTIVAR if c in d.columns]
+    summary += [c for c in SUMMARY_N if c in d.columns and bool(d[c].notna().any())]  # nitrogen on
+    coef = [c for c in _cultivar_names(runs) if c in d.columns]
     return _ints(d[["RUNNO", "TRNO", "EXNAME", *summary, *coef, "SOURCE"]].copy(), _DATES)
 
 
@@ -593,11 +626,25 @@ def _write(path: str | os.PathLike[str], comments: Sequence[str], df: Any, na_re
     return p
 
 
+def _cultivar_names(runs: Sequence[_Run]) -> list[str]:
+    """The cultivar coefficients of the runs' crops (each crop's ``.CUL`` order, crops in run order)."""
+    return list(dict.fromkeys(c for r in runs for c in r.crop.cultivar))
+
+
+def _cul_names(crops: Sequence[CropModel]) -> str:
+    """``P1 ... PHINT are the cultivar coefficients (names of MZCER048.CUL)``, one clause per crop."""
+    return "; ".join(
+        f"{c.cultivar[0]} ... {c.cultivar[-1]} are the cultivar coefficients (names of {c.cul})"
+        for c in crops
+    )
+
+
 def _source_line(runs: Sequence[_Run]) -> str:
     src = {r.source for r in runs}
     parts = []
     if "Agri-JAX" in src:
-        parts.append(f"SOURCE Agri-JAX: {_AGRIJAX_SOURCE}")
+        crops = dict.fromkeys(r.crop for r in runs if r.source == "Agri-JAX")
+        parts += [f"SOURCE Agri-JAX: {_agrijax_source(c)}" for c in crops]
     if "DSSAT" in src:
         parts.append(f"SOURCE DSSAT: {_DSSAT_SOURCE}")
     return "; ".join(parts)
@@ -644,18 +691,33 @@ def write_daily_csv(
         raise TypeError(f"a {type(obj).__name__} keeps no daily series: write_summary_csv writes its table")
     runs = _runs(obj, full)
     d = _dssat_daily(runs)
-    cols = [c for c in d.columns if c in {s.dssat for s in SERIES.values()}]
+    cols = [c for c in d.columns if c in {s.dssat for s in {**SERIES, **SERIES_N}.values()}]
+    n_on = [c for c in cols if c in {s.dssat for s in SERIES_N.values()}]
+    where = "; ".join(f"{c}: {_series_of(c).file}" for c in n_on if _series_of(c).file != "PlantGro.OUT")
     text = (
-        "columns follow DSSAT's PlantGro.OUT (SWTD: SoilWat.OUT) where the quantity is the same: "
+        f"columns follow DSSAT's PlantGro.OUT (SWTD: SoilWat.OUT{'; ' + where if where else ''}) where "
+        "the quantity is the same: "
         "RUNNO and TRNO as in Summary.OUT, YEAR and DOY the date, DAP days after planting, "
-        + ", ".join(f"{c} {_series_of(c).long_name} [{_series_of(c).units}]" for c in cols)
+        + ", ".join(f"{c} {_long_name(_key_of(c), runs)} [{_series_of(c).units}]" for c in cols)
         + ". RUNNO numbers the runs in the order given."
     )
     return _write(path, _header("daily series", _source_line(runs), text, na_rep, runs), d, na_rep)
 
 
 def _series_of(dssat: str) -> _Series:
-    return next(s for s in SERIES.values() if s.dssat == dssat)
+    return next(s for s in {**SERIES, **SERIES_N}.values() if s.dssat == dssat)
+
+
+def _key_of(dssat: str) -> str:
+    return next(k for k, s in {**SERIES, **SERIES_N}.items() if s.dssat == dssat)
+
+
+def _long_name(key: str, runs: Sequence[_Run]) -> str:
+    """The meaning of the series ``key`` for the runs' crop (:data:`SERIES_NAMES_BY_CROP`; the
+    :data:`SERIES` text when the runs are of several crops or the crop has no text of its own)."""
+    crops = {r.crop.code for r in runs}
+    own = SERIES_NAMES_BY_CROP.get(crops.pop(), {}) if len(crops) == 1 else {}
+    return own.get(key, {**SERIES, **SERIES_N}[key].long_name)
 
 
 def write_summary_csv(obj: Any, path: str | os.PathLike[str], *, na_rep: str = "-99") -> Path:
@@ -671,6 +733,7 @@ def write_summary_csv(obj: Any, path: str | os.PathLike[str], *, na_rep: str = "
       row per season (``scenario``, ``year``, ``sowing_shift``, ``sample``: Agri-JAX scenario fields, not
       ``Summary.OUT`` columns)."""
     if _is_table(obj):
+        crop = getattr(obj, "crop", MAIZE)
         d = obj.table.reset_index(drop=True).copy()
         d.insert(0, "RUNNO", np.arange(1, len(d) + 1))
         d = _ints(d, _DATES)
@@ -680,10 +743,10 @@ def write_summary_csv(obj: Any, path: str | os.PathLike[str], *, na_rep: str = "
             + ", ".join(c for c in d.columns if c in SUMMARY_ORDER)
             + " as in Summary.OUT ("
             + "; ".join(f"{c} {_SUMMARY_TEXT[c]}" for c in d.columns if c in SUMMARY_ORDER)
-            + f"); {', '.join(fields)}: Agri-JAX scenario and cultivar fields (P1 ... PHINT are the names "
-            f"of {MAIZE.cul}), not Summary.OUT columns."
+            + f"); {', '.join(fields)}: Agri-JAX scenario and cultivar fields ({crop.cultivar[0]} ... "
+            f"{crop.cultivar[-1]} are the names of {crop.cul}), not Summary.OUT columns."
         )
-        head = _header("end-of-season values of a batch", _AGRIJAX_SOURCE, text, na_rep)
+        head = _header("end-of-season values of a batch", _agrijax_source(crop), text, na_rep)
         timing = getattr(obj, "timing", None) or {}
         how = [f"{k} {timing[k]}" for k in ("precision", "mesev", "devices") if timing.get(k)]
         if how:
@@ -691,11 +754,11 @@ def write_summary_csv(obj: Any, path: str | os.PathLike[str], *, na_rep: str = "
         return _write(path, head, d, na_rep)
     runs = _runs(obj, False)
     d = _summary_frame(runs)
-    shown = [c for c in d.columns if c in SUMMARY_ORDER]
+    shown = [c for c in d.columns if c in SUMMARY_ORDER or c in SUMMARY_N]
     text = (
         "columns follow DSSAT's Summary.OUT where the quantity is the same: RUNNO, TRNO, EXNAME, "
         + "; ".join(f"{c} {_SUMMARY_TEXT[c]}" for c in shown)
-        + f". P1 ... PHINT are the cultivar coefficients (names of {MAIZE.cul}) and SOURCE the program, "
+        + f". {_cul_names(list(dict.fromkeys(r.crop for r in runs)))} and SOURCE the program, "
         "neither is a Summary.OUT column. RUNNO numbers the runs in the order given."
     )
     return _write(path, _header("end-of-season values", _source_line(runs), text, na_rep, runs), d, na_rep)
@@ -769,25 +832,36 @@ _SUMMARY_FIELDS: dict[str, _Field] = {
     "TNAM": _Field("TNAM", 26, kind="text", head="TNAM" + "." * 21),
     **{c: _Field(c, 8) for c in SUMMARY_ORDER},
 }
-#: the model Agri-JAX re-implements (DSSAT's names for it): crop code and model name of the run header
+#: the maize model Agri-JAX re-implements (DSSAT's names for it): crop code and model name of the run
+#: header; a run writes its own crop record's (:attr:`_Run.crop`)
 _CROP, _MODEL, _CROP_NAME = MAIZE.code, MAIZE.model, MAIZE.name
 _SOIL_EVAPORATION = {"R": "Ritchie", "S": "SALUS"}
-#: the columns of dscsm048 v4.8.6's maize ``PlantGro.OUT`` and ``SoilWat.OUT`` (UFGA8201) that
+#: the ``SoilWat.OUT`` columns of dscsm048 v4.8.6 (UFGA8201; the same for every crop) that
 #: :func:`write_dssat_out` does not write, in their order there
-OUT_NOT_WRITTEN: dict[str, tuple[str, ...]] = {
-    "PlantGro.OUT": tuple(
-        (
-            "VWAD GWGD HIAD P#AD NSTD PST1A PST2A KSTD LN%D SH%D HIPD PWDD PWTD SLAD CHTD CWID "
-            "RL1D RL2D RL3D RL4D RL5D RL6D RL7D RL8D RL9D CDAD LDAD SDAD SNW0C SNW1C"
-        ).split()
-    ),
-    "SoilWat.OUT": tuple(
-        (
-            "SWXD ROFC DRNC PREC IR#C IRRC LATFC DTWT DTWTM MWTD TDFD TDFC ROFD ROSD "
-            "SW1D SW2D SW3D SW4D SW5D SW6D SW7D SW8D SW9D"
-        ).split()
-    ),
+_SOILWAT_NOT_WRITTEN: tuple[str, ...] = tuple(
+    (
+        "SWXD ROFC DRNC PREC IR#C IRRC LATFC DTWT DTWTM MWTD TDFD TDFC ROFD ROSD "
+        "SW1D SW2D SW3D SW4D SW5D SW6D SW7D SW8D SW9D"
+    ).split()
+)
+#: per crop code, the columns of dscsm048 v4.8.6's ``PlantGro.OUT`` and ``SoilWat.OUT`` that
+#: :func:`write_dssat_out` does not write, in their order there: maize (``MZCER048``, UFGA8201)
+OUT_NOT_WRITTEN_BY_CROP: dict[str, dict[str, tuple[str, ...]]] = {
+    MAIZE.code: {
+        "PlantGro.OUT": tuple(
+            (
+                "VWAD GWGD HIAD P#AD NSTD PST1A PST2A KSTD LN%D SH%D HIPD PWDD PWTD SLAD CHTD CWID "
+                "RL1D RL2D RL3D RL4D RL5D RL6D RL7D RL8D RL9D CDAD LDAD SDAD SNW0C SNW1C"
+            ).split()
+        ),
+        "SoilWat.OUT": _SOILWAT_NOT_WRITTEN,
+    },
 }
+#: the columns of dscsm048 v4.8.6's maize ``PlantGro.OUT`` and ``SoilWat.OUT`` (UFGA8201) that
+#: :func:`write_dssat_out` does not write, in their order there (:data:`OUT_NOT_WRITTEN_BY_CROP`)
+OUT_NOT_WRITTEN: dict[str, tuple[str, ...]] = OUT_NOT_WRITTEN_BY_CROP[MAIZE.code]
+#: the meaning of a series that differs from crop to crop: crop code -> {series: long name}
+SERIES_NAMES_BY_CROP: dict[str, dict[str, str]] = {}
 #: the title line of each file (the first line of dscsm048's own file; ours adds what it is)
 _OUT_TITLE = {"PlantGro.OUT": "*GROWTH ASPECTS OUTPUT FILE", "SoilWat.OUT": "*SOIL WATER DAILY OUTPUT FILE"}
 _NOT_DSSAT_PROGRAM = "NOT produced by the DSSAT program"
@@ -874,14 +948,22 @@ def _run_block(i: int, r: _Run) -> list[str]:
     """The ``*RUN`` block of one run in a daily file (the lines dscsm048 writes before each table)."""
     tnam = (r.labels or {}).get("treatment", "")[:25]
     trno = -99 if r.trno is None else r.trno
+    model = r.crop.model
     return [
-        f"*RUN {i:>3d}        : {tnam:<25s} {_MODEL:<8s} {r.exname[:8]:<8s}{trno:>5d}",
-        f" MODEL          : {_MODEL} - {_CROP_NAME}",
+        f"*RUN {i:>3d}        : {tnam:<25s} {model:<8s} {r.exname[:8]:<8s}{trno:>5d}",
+        f" MODEL          : {model} - {r.crop.name}",
         f" EXPERIMENT     : {_experiment_line(r)}",
         " DATA PATH      :",
-        f" TREATMENT{trno:>3d}   : {tnam:<25s} {_MODEL}",
+        f" TREATMENT{trno:>3d}   : {tnam:<25s} {model}",
         "  ",
     ]
+
+
+def _not_written(crop: CropModel, file: str) -> tuple[str, ...]:
+    """The columns of ``file`` of the crop's DSSAT output not written (:data:`OUT_NOT_WRITTEN_BY_CROP`)."""
+    if crop.code not in OUT_NOT_WRITTEN_BY_CROP:
+        raise ValueError(f"no DSSAT output layout for crop {crop.code} ({crop.model})")
+    return OUT_NOT_WRITTEN_BY_CROP[crop.code][file]
 
 
 def _series_keys(runs: Sequence[_Run], file: str) -> list[str]:
@@ -902,7 +984,6 @@ def _daily_out(file: str, runs: Sequence[_Run]) -> list[str]:
     dap = plant and any(r.planting is not None for r in runs)
     fields = [_YEAR, _DOY, *([_DAS] if das else []), *([_DAP] if dap else [])]
     fields += [_Field(SERIES[k].dssat, *_OUT_FORMAT[SERIES[k].dssat]) for k in keys]
-    skipped = " ".join(OUT_NOT_WRITTEN[file])
     first_row = (
         "Rows start on the planting day (DAP 0)." if plant else "Rows start on the first day of the run."
     )
@@ -923,6 +1004,7 @@ def _daily_out(file: str, runs: Sequence[_Run]) -> list[str]:
             cols[SERIES[k].dssat] = r.daily[k].to_numpy(dtype=float) if k in r.daily.columns else nan
         rows = np.nonzero(counts_dap >= 0)[0] if (plant and counts_dap is not None) else np.arange(n)
         out += ["", _run_stamp([r], f"{file} of one season"), "", *_run_block(i, r)]
+        skipped = " ".join(_not_written(r.crop, file))
         out += [
             f"! Only the columns Agri-JAX simulates are written; not written (not -99 or 0): {skipped}",
             f"! {first_row} DAS is 1 on the simulation start day, as in DSSAT, when that date is known.",
@@ -988,8 +1070,8 @@ def _season_summary_rows(runs: Sequence[_Run]) -> list[dict[str, Any]]:
             {
                 "RUNNO": i,
                 "TRNO": r.trno,
-                "CR": _CROP,
-                "MODEL": _MODEL,
+                "CR": r.crop.code,
+                "MODEL": r.crop.model,
                 "EXNAME": r.exname,
                 "TNAM": (r.labels or {}).get("treatment", ""),
                 **vals,
@@ -1002,14 +1084,15 @@ def _batch_out(obj: Any) -> list[str]:
     """``Summary.OUT`` of a batch: one run per season, its scenario and cultivar fields (which are not
     ``Summary.OUT`` columns) in a comment table."""
     t = obj.table.reset_index(drop=True)
+    crop = getattr(obj, "crop", MAIZE)
     key = _KEY.match(str(getattr(obj, "treatment", "") or ""))
     exname, trno = (key["exp"], int(key["n"])) if key else ("", None)
     rows = [
         {
             "RUNNO": i,
             "TRNO": trno,
-            "CR": _CROP,
-            "MODEL": _MODEL,
+            "CR": crop.code,
+            "MODEL": crop.model,
             "EXNAME": exname,
             **{c: float(t.loc[i - 1, c]) for c in SUMMARY_ORDER if c in t.columns},
         }
@@ -1018,7 +1101,7 @@ def _batch_out(obj: Any) -> list[str]:
     timing = getattr(obj, "timing", None) or {}
     pseudo = _Run(
         "Agri-JAX", str(getattr(obj, "treatment", "")), exname, trno, None, {}, {}, t,
-        precision=str(timing.get("precision", "")), mesev=str(timing.get("mesev", "")),
+        precision=str(timing.get("precision", "")), mesev=str(timing.get("mesev", "")), crop=crop,
     )  # fmt: skip
     fields = [c for c in t.columns if c not in SUMMARY_ORDER]
     cells = {c: [_short(v) for v in t[c]] for c in fields}

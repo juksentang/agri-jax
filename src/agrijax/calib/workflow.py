@@ -90,10 +90,11 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import numpy as np
 
+from agrijax._caller import warn_caller
 from agrijax.calib.dssat_day import (
     CROP_END,
     E_DATE,
@@ -115,11 +116,13 @@ from agrijax.calib.fit import (
 )
 from agrijax.calib.observations import ObservationError
 from agrijax.crops import CROPS, MAIZE, CropModel, UnsupportedCropError, crop_of_filex
-from agrijax.facade_execution import warn_caller
 
 __all__ = [
     "BASE_TARGETS",
+    "CERES_N_ADMITTED",
+    "CERES_N_WARNING",
     "DSSAT_YIELD_RTOL",
+    "NITROGEN",
     "NITROGEN_DATES_DIFFER",
     "NITROGEN_STRESS",
     "NITROGEN_STRESS_MAX",
@@ -230,6 +233,67 @@ DSSAT_YIELD_RTOL = 1e-3
 CUL_ID_PREFIX = "AJ"
 #: the sources of the free-run inputs (``inputs=``)
 INPUTS = ("auto", "native", "tables")
+#: the nitrogen of the calibrated model (``nitrogen=``): ``"off"`` the maize day with nitrogen off (the
+#: scope above), ``"ceres"`` the DSSAT-CSM v4.8.6.0 day with nitrogen on and the soil nitrogen computed
+#: (:mod:`agrijax.models.day_dssat486_n`, ``soil_n="computed"``;
+#: :class:`agrijax.calib.dssat_day_n.NDaySimulator`)
+NITROGEN = ("off", "ceres")
+#: ``nitrogen="ceres"``: the treatments opened, the measured set (the DSSAT v4.8.6 maize example
+#: treatments of the seven experiments whose soil nitrogen the nitrogen day reproduces against
+#: ``dscsm048`` with ``NITRO = Y``: the 20 refused or warned above for their nitrogen stress, SIAZ9601 t07
+#: whose dates move with nitrogen on, and the rest of their experiments). Measured on the nitrogen-on
+#: ``SOILPROP`` replay at the published cultivar: dates equal and HWAM within :data:`DSSAT_YIELD_RTOL` on all
+#: 43 (largest 2.6e-4, SIAZ9601 t09; 2.1e-4 on the 20). A treatment shown to differ is taken out with its
+#: name and cause in a comment here
+CERES_N_ADMITTED: frozenset[str] = frozenset(
+    [f"BRPI0202_t{t:02d}" for t in range(1, 9)]
+    + [f"FLSC8101_t{t:02d}" for t in range(1, 3)]
+    + [f"IBWA8301_t{t:02d}" for t in range(1, 7)]
+    + [f"IUAF9901_t{t:02d}" for t in range(1, 5)]
+    + [f"SIAZ9501_t{t:02d}" for t in range(1, 9)]
+    + [f"SIAZ9601_t{t:02d}" for t in range(1, 10)]
+    + [f"UFGA8201_t{t:02d}" for t in range(1, 7)]
+)
+#: ``nitrogen="ceres"``: the source of the soil properties, by the measurement on the static soil: the
+#: soil file's static ``BD``, ``DUL``, ``SAT`` and ``KG2PPM`` put two of the 20 treatments above 2 % (FLSC8101
+#: t02 3.1e-2; SIAZ9501 t03 6.5e-2, maturity one day early) and nine of the 43 above
+#: :data:`DSSAT_YIELD_RTOL`, so only the nitrogen-on tables' ``SOILPROP`` replay is used
+#: (:func:`agrijax.sites.ceres_n_free_run.ceres_n_free_run_inputs`, ``soilprop="replay"``)
+CERES_N_INPUTS = "tables"
+CERES_N_SOILPROP = "replay"
+#: what is not ported and keeps ``inputs="native"`` closed under ``nitrogen="ceres"``
+CERES_N_MISSING = (
+    "the organic-matter block of SOILDYN (Soil/SoilUtilities/SOILDYN.for:1193-1416) is not ported, so BD, "
+    "DUL, SAT and KG2PPM stay static on the native inputs"
+)
+#: why ``dssat_check`` is refused under ``nitrogen="ceres"``: measured at one perturbed cultivar per
+#: treatment (season-setting coefficients down, kernel coefficients up, about 5 %) on seven treatments,
+#: on the replayed soil, against ``dscsm048`` run with that cultivar: six within :data:`DSSAT_YIELD_RTOL`,
+#: SIAZ9501 t03 5.1e-3 (dates equal)
+CERES_N_NO_DSSAT_CHECK = (
+    "the soil properties are the replay of the published cultivar's nitrogen-on run, and at a perturbed "
+    "cultivar dscsm048 and the nitrogen day differ by up to 5.1e-3 in HWAM (SIAZ9501 t03), above the "
+    f"check's {DSSAT_YIELD_RTOL:g}"
+)
+#: the one warning of every accepted ``calibrate(nitrogen="ceres")`` (the measurement of
+#: :data:`CERES_N_NO_DSSAT_CHECK`; the season limit: the real days are the published run's)
+CERES_N_WARNING = (
+    "nitrogen='ceres': the soil properties are the replay of the published cultivar's nitrogen-on run; away "
+    "from that cultivar the yield against dscsm048 was measured at one perturbed cultivar per treatment "
+    "(about 5 %, season shortened) on seven treatments: six within 1e-3, SIAZ9501 t03 5.1e-3; a candidate "
+    "that matures after the last day of the published run is censored, so the returned cultivar's season "
+    "is not longer than the published one's"
+)
+#: the run notes of ``nitrogen="ceres"``
+CERES_N_NOTES = (
+    "nitrogen: ceres",
+    "inputs: tables",
+    "soilprop: replay (published cultivar)",
+    "season: not longer than the published run (later maturity censored)",
+)
+#: the methods that take gradients (:data:`agrijax.calib.fit.METHODS`), refused under ``nitrogen="ceres"``
+#: until the nitrogen day's gradients are trusted
+GRADIENT_METHODS = ("adam",)
 
 
 class ScopeError(ValueError):
@@ -312,6 +376,8 @@ class CalibrationResult:
         import pandas as pd
 
         ctx = self._ctx()
+        if ctx.get("nitrogen", "off") == "ceres":
+            raise ScopeError(f"check_dssat with nitrogen='ceres': {CERES_N_NO_DSSAT_CHECK}")
         work = _run_root()
         try:
             dest = work / "cul" / ctx["cul_src"].name
@@ -361,8 +427,13 @@ class CalibrationResult:
 
     def summary(self) -> str:
         """A plain-text report."""
+        nitro = (
+            "nitrogen on (CERES soil nitrogen)"
+            if (self.context or {}).get("nitrogen") == "ceres"
+            else "nitrogen off"
+        )
         lines = [
-            f"Agri-JAX calibration of cultivar {self.cultivar} (DSSAT-CSM 4.8.6 day, nitrogen off), "
+            f"Agri-JAX calibration of cultivar {self.cultivar} (DSSAT-CSM 4.8.6 day, {nitro}), "
             f"method {self.method}, {self.inputs} inputs",
             f"treatments: {', '.join(self.treatments)}"
             + (f"; held out: {', '.join(self.holdout['treatments'])}" if self.holdout else ""),
@@ -527,6 +598,7 @@ def _scope_reason(
         return (
             f"nitrogen matters: DSSAT's yield with nitrogen on differs by {d:+.1%} from nitrogen off "
             f"(the calibrated model runs nitrogen off; limit +-{NITROGEN_STRESS_MAX:.0%})"
+            + ("; nitrogen='ceres' calibrates it with nitrogen on" if key in CERES_N_ADMITTED else "")
         )
     if inputs == "native":
         from agrijax.io.dssat.filex import read_filex
@@ -567,6 +639,97 @@ def _nitrogen_warning(key: str, crop: CropModel = MAIZE) -> str | None:
         + "; ".join(why)
         + ": nitrogen limitation may bias the fit (the calibrated model runs nitrogen off)"
     )
+
+
+def _scope_reason_n(
+    exp: str, trno: int, treatments: dict[int, str], data_dir: Path, crop: CropModel = MAIZE
+) -> str | None:
+    """The per-treatment scope of ``nitrogen="ceres"``: the measured set :data:`CERES_N_ADMITTED` and the
+    nitrogen-on tables of the ``SOILPROP`` replay (no nitrogen-stress limit: the model runs nitrogen on)."""
+    from agrijax.sites.ceres_n_free_run import missing_n_tables
+    from agrijax.sites.dssat_free_run import treatment_key
+
+    if exp in crop.out_of_scope:
+        return crop.out_of_scope[exp]
+    if trno not in treatments:
+        return f"no treatment {trno} in {exp}{crop.filex[0]} (treatments {sorted(treatments)})"
+    key = treatment_key(exp, trno)
+    if key not in CERES_N_ADMITTED:
+        return (
+            f"{key} is outside the treatments measured with nitrogen='ceres' (the nitrogen day against "
+            "dscsm048 with NITRO = Y on the DSSAT v4.8.6 maize example treatments of CERES_N_ADMITTED)"
+        )
+    miss = missing_n_tables(exp, trno, data_dir)
+    if miss:
+        return (
+            f"the nitrogen-on tables of the SOILPROP replay are not under {data_dir}: "
+            f"{[str(p.relative_to(data_dir)) for p in miss]}; they are written by an instrumented DSSAT-CSM "
+            "build for the v4.8.6 maize example treatments and are not distributed"
+        )
+    return None
+
+
+def _normalised(path: Path) -> bytes:
+    """The bytes of a text file with its line endings and trailing blanks normalised."""
+    lines = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n")
+    out = [ln.rstrip() for ln in lines]
+    while out and not out[-1]:
+        out.pop()
+    return b"\n".join(out)
+
+
+def _ceres_n_files(filex: dict[str, Path], engine: Path, crop: CropModel) -> None:
+    """The file checks of ``nitrogen="ceres"`` (:func:`calibrate`, checks 4 and 5) against the example
+    files of ``engine`` (whose ``dscsm048`` wrote the nitrogen-on tables), whatever the data root: the soil
+    evaporation (``MESEV``) of every treatment that is also in the example file of the same name equals
+    the example's (the nitrogen day is measured on each experiment's own); a FileX holding a measured
+    treatment is the measured example file itself (the tables and the replayed soil belong to it).
+    :class:`ScopeError` otherwise."""
+    from agrijax.io.dssat.filex import read_filex
+    from agrijax.io.dssat.native_management import switches
+    from agrijax.sites.dssat_free_run import treatment_key
+
+    for e, p in filex.items():
+        ex = engine / "example_data" / crop.examples / f"{e}{crop.filex[0]}"
+        x = read_filex(p)
+        trs = sorted(int(t["N"]) for t in x["TREATMENTS"])
+        if ex.is_file():  # (4): a user's own FileX without an example of its name goes to (5)
+            xe = read_filex(ex)
+            have = {int(t["N"]) for t in xe["TREATMENTS"]}
+            both = [t for t in trs if t in have]  # a treatment only in the user's file goes to (5) and (8)
+            mine = {t: switches(x, t).mesev for t in both}
+            theirs = {t: switches(xe, t).mesev for t in both}
+            if any(mine[t] != theirs[t] for t in both):
+                raise ScopeError(
+                    f"{p}: the soil evaporation (MESEV {sorted(set(mine.values()))}) is not the one of {ex} "
+                    f"({sorted(set(theirs.values()))}): nitrogen='ceres' is measured on each experiment's "
+                    "own soil evaporation (soil_evaporation= is not supported with nitrogen='ceres')"
+                )
+        if not any(treatment_key(e, t) in CERES_N_ADMITTED for t in trs):
+            continue  # (8) refuses its treatments by name
+        if not ex.is_file():
+            raise ScopeError(
+                f"{p}: no example file {ex.name} in {ex.parent}: nitrogen='ceres' is opened on the measured "
+                "experiment files only (the engine's example_data)"
+            )
+        if _normalised(p) != _normalised(ex):
+            raise ScopeError(
+                f"{p} differs from the measured example file {ex}: nitrogen='ceres' is opened on the "
+                "measured experiment files only (its SOILPROP replay and tables belong to them)"
+            )
+
+
+def _resolve_inputs_n(inputs: str) -> str:
+    """The input source of ``nitrogen="ceres"``: ``"auto"`` and ``"tables"`` give :data:`CERES_N_INPUTS`
+    whatever is on disk; ``"native"`` is refused naming the missing block."""
+    if inputs not in INPUTS:
+        raise ValueError(f"inputs: one of {INPUTS}, got {inputs!r}")
+    if inputs == "native":
+        raise ScopeError(
+            f"inputs='native' with nitrogen='ceres': {CERES_N_MISSING}; pass inputs='tables' (or 'auto'; "
+            "agrijax.calibrate defaults to inputs='native')"
+        )
+    return CERES_N_INPUTS
 
 
 def _cultivars(filex: Path) -> dict[int, str]:
@@ -702,6 +865,35 @@ def _reference_inputs(
 def _day_simulator(runs: Sequence[Any], entries: Sequence[Sequence[Entry]], crop: CropModel = MAIZE) -> Any:
     """The day simulator of ``crop`` (:attr:`agrijax.crops.CropModel.day_simulator`) on ``runs``."""
     return crop.day_simulator(runs, entries)
+
+
+def _reference_inputs_n(
+    filex: Path, trno: int, dest: Path, data: Path, engine: Path, root: Path | None = None
+) -> Any:
+    """The inputs of ``nitrogen="ceres"``: the reference run (``dscsm048`` with ``NITRO = Y``, published
+    cultivar) and the nitrogen day's run object on its days with the nitrogen-on ``SOILPROP`` replay
+    (:func:`agrijax.sites.ceres_n_free_run.ceres_n_free_run_inputs`)."""
+    from agrijax.sites.ceres_n_free_run import ceres_n_free_run_inputs
+    from agrijax.sites.dssat_free_run import run_reference
+
+    r = root if root is not None else engine
+    out = run_reference(
+        filex,
+        trno,
+        dest,
+        engine=engine,
+        nitrogen=True,
+        weather_dir=r / "example_data" / "Weather",
+        soil_dir=r / "example_data" / "Soil",
+    )
+    return ceres_n_free_run_inputs(filex, trno, out, data, engine=r, soilprop=CERES_N_SOILPROP)
+
+
+def _day_simulator_n(runs: Sequence[Any], entries: Sequence[Sequence[Entry]]) -> Any:
+    """The nitrogen day's simulator (:class:`agrijax.calib.dssat_day_n.NDaySimulator`) on ``runs``."""
+    from agrijax.calib.dssat_day_n import NDaySimulator
+
+    return NDaySimulator(runs, entries)
 
 
 def _dssat_run(
@@ -856,6 +1048,7 @@ def calibrate(
     engine: str | os.PathLike[str] | None = None,
     inputs: str = "auto",
     data: str | os.PathLike[str] | None = None,
+    nitrogen: Literal["off", "ceres"] = "off",
 ) -> CalibrationResult:
     """Calibrate a CERES-Maize cultivar on a DSSAT maize experiment (module docstring).
 
@@ -875,7 +1068,18 @@ def calibrate(
     native inputs need no DSSAT); ``inputs``: the source of the free-run inputs, ``"auto"`` (the
     tables when every requested treatment has them, else native), ``"native"`` or ``"tables"``
     (module docstring); ``data``: the root of DSSAT's data (``example_data``, the genotype and standard
-    data files; default ``engine`` when given, else :func:`agrijax.io.examples.fetch_dssat_data`).
+    data files; default ``engine`` when given, else :func:`agrijax.io.examples.fetch_dssat_data`);
+    ``nitrogen``: ``"off"`` (the maize day with nitrogen off and the scope of the module docstring) or
+    ``"ceres"``: the DSSAT-CSM v4.8.6.0 day with nitrogen on and the soil nitrogen computed
+    (:class:`agrijax.calib.dssat_day_n.NDaySimulator`), against ``dscsm048`` run with ``NITRO = Y``, on the
+    measured treatments :data:`CERES_N_ADMITTED` (the 43 maize example treatments of seven experiments,
+    among them those refused or warned with ``"off"`` for their nitrogen stress) of the engine's own
+    example files, maize only, derivative-free methods only (``method="cma"`` or ``"staged"``),
+    ``inputs="tables"`` (or ``"auto"``) only: the soil properties are the replay of the published
+    cultivar's nitrogen-on run (:data:`CERES_N_MISSING`), so ``dssat_check`` is refused
+    (:data:`CERES_N_NO_DSSAT_CHECK`), and the real days are the published run's, so a candidate maturing
+    later is censored and the returned cultivar's season is not longer than the published one's (one
+    warning, :data:`CERES_N_WARNING`).
     """
     import jax
 
@@ -919,6 +1123,30 @@ def calibrate(
     if len(crops) != 1:
         raise ScopeError(f"one crop per calibration, got {sorted(c.code for c in crops)}")
     (crop,) = crops
+    if nitrogen not in NITROGEN:
+        raise ValueError(f"nitrogen: one of {NITROGEN}, got {nitrogen!r}")
+    ceres = nitrogen == "ceres"
+    if ceres:  # the refusals that do not depend on a treatment, before the scope
+        if crop is not MAIZE:
+            raise ScopeError(
+                f"nitrogen='ceres' runs CERES-Maize with nitrogen on; {crop.name} is not supported"
+            )
+        if method in GRADIENT_METHODS:
+            raise ScopeError(
+                f"method={method!r} takes gradients: nitrogen='ceres' is derivative-free (method='cma' or "
+                "'staged') until the nitrogen day's gradients are trusted"
+            )
+        if dssat_check:
+            raise ScopeError(f"dssat_check=True with nitrogen='ceres': {CERES_N_NO_DSSAT_CHECK}")
+        # the tables are the engine's: the measured files are its example_data, not the data root's
+        if eng is None and dscsm_paths(DSSAT_ENGINE)[0].is_file():
+            eng = DSSAT_ENGINE
+        if eng is None or not dscsm_paths(eng)[0].is_file():
+            raise FileNotFoundError(
+                f"dscsm048 not found at {dscsm_paths(eng or DSSAT_ENGINE)[0]} (set AGRI_JAX_DSSAT or pass "
+                "engine=)"
+            )
+        _ceres_n_files(filex, eng, crop)
     names = crop.cultivar  # the calibrated coefficients, in the crop's .CUL column order
     cul_src = dssat_data_dir(root) / "Genotype" / crop.cul
     for e in exps:
@@ -943,11 +1171,13 @@ def calibrate(
         if treatments is None
         else [*_parse_treatments(treatments, exps, "treatments"), *hold]
     )
-    source = _resolve_inputs(inputs, asked, data_tab)
+    source = _resolve_inputs_n(inputs) if ceres else _resolve_inputs(inputs, asked, data_tab)
     if source == "tables" and eng is None:
         raise FileNotFoundError("the table inputs need dscsm048 (set AGRI_JAX_DSSAT or pass engine=)")
 
     def scope(e: str, t: int) -> str | None:
+        if ceres:
+            return _scope_reason_n(e, t, cults[e], data_tab, crop)
         return _scope_reason(e, t, cults[e], data_tab, source, filex[e], crop)
 
     if treatments is None:
@@ -982,9 +1212,13 @@ def calibrate(
             f"one cultivar per calibration; these treatments use {by}: pass cultivar= or treatments="
         )
     (cul_name,) = used_cul
-    for e, t in [*cal, *hold]:
-        if (nw := _nitrogen_warning(treatment_key(e, t), crop)) is not None:
-            warn(nw)
+    if ceres:  # the nitrogen day runs nitrogen on: no nitrogen-stress warning, the replay's one warning
+        warn(CERES_N_WARNING)
+        notes.extend(CERES_N_NOTES)
+    else:
+        for e, t in [*cal, *hold]:
+            if (nw := _nitrogen_warning(treatment_key(e, t), crop)) is not None:
+                warn(nw)
     # ---------------------------------------------------------------- targets requested
     codes: list[str] | None = None
     explicit = not isinstance(targets, str)
@@ -1008,6 +1242,9 @@ def calibrate(
 
         def ref(k: tuple[str, int]) -> Any:
             e, t = k
+            if ceres:
+                assert eng is not None
+                return _reference_inputs_n(filex[e], t, work / treatment_key(e, t), data_tab, eng, root)
             return _reference_inputs(filex[e], t, work / treatment_key(e, t), data_tab, eng, source, root)
 
         with ThreadPoolExecutor(max_workers=max(1, min(len(allt), os.cpu_count() or 1))) as ex:
@@ -1080,7 +1317,8 @@ def calibrate(
                 ]
             )
 
-        sim = _day_simulator(runs, [t.entries for t in tr_list], crop)
+        entries = [t.entries for t in tr_list]
+        sim = _day_simulator_n(runs, entries) if ceres else _day_simulator(runs, entries, crop)
         problem = CultivarProblem(
             simulate=sim,
             treatments=tr_list,
@@ -1090,6 +1328,7 @@ def calibrate(
             jax_loss=sim.jax_loss,
             stats=sim.stats,
         )
+        adapter = crop.adapter  # the crop's calibration adapter: its space and gradient plan
         res = fit_cultivar(
             problem,
             range(n_cal),
@@ -1099,6 +1338,9 @@ def calibrate(
             starts=starts,
             seed=seed,
             budget=budget,
+            space=adapter.space(names),
+            plan=adapter.gradient_plan,
+            derivative_free=adapter.DERIVATIVE_FREE,
         )
         msgs += res.warnings
         params_w = dict(zip(names, res.theta_written.tolist(), strict=True))
@@ -1110,6 +1352,7 @@ def calibrate(
             "cul_src": cul_src,
             "cultivar": cul_name,
             "treatments": list(allt),
+            "nitrogen": nitrogen,
         }
         cul_line = cul_path = None
         cid = cul_id

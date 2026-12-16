@@ -556,7 +556,7 @@ def test_run_batch_forwards_the_options(monkeypatch):
     monkeypatch.setattr(
         ajd.Experiment,
         "scenarios",
-        lambda self, treatment, *, years=None, sowing_shift=(0,), soil_evaporation=None: _S(),
+        lambda self, treatment, *, years=None, sowing_shift=(0,), soil_evaporation=None, nitrogen="off": _S(),
     )
     assert exp.run_batch(1, {"G2": [1.0]}, device="cpu", precision="float32") == "batch"
     assert seen == [({"G2": [1.0]}, fx.Options("float32", "cpu"))]

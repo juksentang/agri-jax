@@ -1,0 +1,9 @@
+*Fertilizer properties lookup table (synthetic test file)
+
+@VERSION
+ 4.8.6.0; synthetic
+
+! A synthetic file in the FERCH048.SDA layout; the material and its values are made up.
+
+@CDE  Description                             NO3%  NH4% Urea% UIEFF UIDUR NIEFF NIDUR NRL50 NRFNC NSIGK FertN FertP FertK FertS FerMg FerCa FertB FerZn FerMn FerFe Form         Notes
+FE001 Synthetic nitrate and ammonium            40    60     0     0     0     0     0     0     0     0    30     0     0     0     0     0     0     0     0     0 dry          synthetic

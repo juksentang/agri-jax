@@ -1,0 +1,9 @@
+*Residue characteristics (synthetic test file)
+
+@VERSION
+  4.8.6.0; synthetic
+
+! A synthetic file in the RESCH048.SDA layout (IPSOIL.for format); the values are made up.
+*CHARACTERISTICS
+@RETYP CR      AM  WATFAC  EXTFAC   PSLIG   SCN   SCP   PRLIG   RCN   RCP Description
+ RE001 MZ      45     3.5    0.75    0.10  1.10  0.15    0.20  0.90  0.08 synthetic maize residue
