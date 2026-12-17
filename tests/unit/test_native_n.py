@@ -233,11 +233,12 @@ def test_ipsoil_lookup_and_rules() -> None:
 
 
 def test_ipsoil_defaults_without_a_file(tmp_path: Path) -> None:
-    for t in (read_residue_table(None), read_residue_table(tmp_path / "none.SDA")):
-        r = ipsoil(t, crop="MZ")
-        assert (r.restype, r.am, r.watfac, r.extfac, r.scn, r.rcn, r.prlig) == (
-            "RE001", F(32), F(3.8), F(0.8), F(1.0), F(1.0), F(0.1),
-        )  # fmt: skip
+    r = ipsoil(read_residue_table(None), crop="MZ")
+    assert (r.restype, r.am, r.watfac, r.extfac, r.scn, r.rcn, r.prlig) == (
+        "RE001", F(32), F(3.8), F(0.8), F(1.0), F(1.0), F(0.1),
+    )  # fmt: skip
+    with pytest.raises(FileNotFoundError, match=r"none\.SDA"):  # a file given but absent is not "no file"
+        read_residue_table(tmp_path / "none.SDA")
     old = tmp_path / "RESCH047.SDA"
     old.write_text((FIX / "RESCH_TEST.SDA").read_text().replace("4.8.6.0", "4.7.5.0"))
     assert ipsoil(read_residue_table(old), crop="ZZ").restype == "RE001"  # wrong version
