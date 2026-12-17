@@ -3,16 +3,18 @@
 run):
 
 * the season is the builder's free run on the public files (``ceres_n_free_run_inputs`` with ``out=None``,
-  the static soil and :data:`~agrijax.dssat.PAD_DAYS` days of extension) simulated directly, bit for bit,
-  and its daily and end-of-season nitrogen values are those outputs on the end of the crop;
+  the computed soil and :data:`~agrijax.dssat.PAD_DAYS` days of extension) simulated directly, bit for
+  bit, and its daily and end-of-season nitrogen values are those outputs on the end of the crop; with
+  ``soil="static"`` the static soil's build, bit for bit;
 * the builder's extension: over the season's days the extended build equals the unextended one leaf by
   leaf, the extension days are real (weather and hourly weather of their own days, not the last day
   held), the readout's last real day follows the water side, and the nitrogen day over the extended
   forcing equals the season of the unextended build on its days;
-* the static-soil warning once per treatment (the measured spread, the two treatments beyond 2 %, a
-  treatment outside the measured set named as such); the batch (``run_batch``) at the published
+* the warning once per treatment and soil: a treatment outside the measured set named as such, the static
+  soil with its measured spread (the two treatments beyond 2 %), none for a measured treatment's own
+  season on the computed soil; the batch (``run_batch``) at the published
   cultivar gives the season's dates and yield; a cultivar change runs;
-* the refusals (an unknown value, float32, the soil evaporation swap, gradients and sensitivities);
+* the refusals (an unknown value or soil, float32, the soil evaporation swap, gradients and sensitivities);
 * the exports carry the nitrogen columns (pandas, CSV, xarray) and the DSSAT-format writer is unchanged;
 * ``nitrogen="off"`` is the default of every entry point.
 
@@ -90,7 +92,7 @@ BATCH_RTOL = 1e-9
 
 @pytest.fixture(scope="module")
 def tree(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
-    return engine_tree(tmp_path_factory.mktemp("ncal_facade"))
+    return engine_tree(tmp_path_factory.mktemp("nitrogen_engine"))
 
 
 @pytest.fixture(scope="module")
@@ -101,7 +103,7 @@ def exp(tree: tuple[Path, Path]) -> Any:
 
 @pytest.fixture(scope="module")
 def first_run(exp: Any) -> tuple[Any, list[Any]]:
-    """The first nitrogen run of the experiment and the static-soil warnings it raised."""
+    """The first nitrogen run of the experiment and the warnings it raised."""
     with warnings.catch_warnings(record=True) as got:
         warnings.simplefilter("always")
         s = exp.run(1, nitrogen="ceres")
@@ -116,10 +118,11 @@ def season(first_run: tuple[Any, list[Any]]) -> Any:
 def test_the_season_is_the_builders_free_run_bit_for_bit(tree: tuple[Path, Path], season: Any) -> None:
     eng, fxp = tree
     r = cnf.ceres_n_free_run_inputs(
-        fxp, 1, None, None, engine=eng, soilprop="static", extend_days=ajd.PAD_DAYS
+        fxp, 1, None, None, engine=eng, soilprop="computed", extend_days=ajd.PAD_DAYS
     )
-    assert r.out is None and r.notes["soilprop"] == "static" and not r.tables
+    assert r.out is None and r.notes["soilprop"] == "computed" and not r.tables
     assert season.nitrogen == "ceres" and season.inputs.n_ext == r.n_ext > 0
+    assert "soil_prop" in season.outputs
     for k, v in leaves(r.forcing(r.n_days + ajd.PAD_DAYS)).items():
         np.testing.assert_array_equal(leaves(season.inputs.forcing(r.n_days + ajd.PAD_DAYS))[k], v, err_msg=k)
     o = r.simulate(None, pad_days=ajd.PAD_DAYS)
@@ -172,20 +175,64 @@ def test_the_extension_is_real_days_and_leaves_the_season_alone(tree: tuple[Path
             np.testing.assert_array_equal(long[k][:n], v, err_msg=k)
 
 
-def test_the_static_soil_warning_once_per_treatment(exp: Any, first_run: tuple[Any, list[Any]]) -> None:
+def test_the_soil_series_on_the_extension_days_is_the_static_soil(tree: tuple[Path, Path]) -> None:
+    """The slot's daily soil series (``soil_dyn``, with ``BD``, ``KG2PPM``, ``OC`` of the builder's
+    ``soil_series``) is built on the real days of the extension too and holds the static soil there, the
+    same rows as ``n_soil``'s ``BD`` and ``KG2PPM``; padding after the extension holds the last real day
+    (``ceres_n_free_run`` module docstring)."""
+    eng, fxp = tree
+    r = cnf.ceres_n_free_run_inputs(fxp, 1, None, None, engine=eng, soilprop="static", extend_days=40)
+    n, m = r.n_days, r.n_ext
+    assert m == 40 and all(np.asarray(v).shape[0] == n + m for v in r.soil_series.values())
+    f = r.forcing(n + m + 10)
+    sd, ns = f["soil_dyn"], f["n_soil"]
+    np.testing.assert_array_equal(np.asarray(sd.bd), np.asarray(ns.bd))
+    np.testing.assert_array_equal(np.asarray(sd.kg2ppm), np.asarray(ns.kg2ppm_integr))
+    for k in ("bd", "kg2ppm", "oc", "dlayr", "ll", "dul", "sat"):
+        a = np.asarray(getattr(sd, k))
+        assert a.shape[0] == n + m + 10, k
+        np.testing.assert_array_equal(a, np.broadcast_to(a[0], a.shape), err_msg=k)  # static every day
+        np.testing.assert_array_equal(a[:n], np.asarray(getattr(r.forcing(n)["soil_dyn"], k)), err_msg=k)
+
+
+def test_the_warning_once_per_treatment_and_soil(exp: Any, first_run: tuple[Any, list[Any]]) -> None:
     got = first_run[1]
     assert len(got) == 1
     text = str(got[0].message)
-    m = fn.MEASURED
-    assert (
-        f"{m['within_2pct']} yields within 2 %" in text and "FLSC8101 t02" in text and "SIAZ9501 t03" in text
-    )
-    assert "not among the measured treatments" in text and "SOILDYN" in text
+    m = fn.MEASURED["computed"]
+    assert "NCAL9001_t01: not among the treatments" in text and f"{m['within_0p1pct']} within 0.1 %" in text
     with warnings.catch_warnings():
         warnings.simplefilter("error", fn.NitrogenSoilWarning)
         exp.inputs(1, nitrogen="ceres")  # the second time: no warning
-    assert "is one of them" in fn.warning_text("SIAZ9501_t03")
-    assert "not among" not in fn.warning_text("UFGA8201_t01")
+    with warnings.catch_warnings(record=True) as w2:
+        warnings.simplefilter("always")
+        exp.inputs(1, nitrogen="ceres", soil="static")
+    (st,) = [w for w in w2 if issubclass(w.category, fn.NitrogenSoilWarning)]
+    ms = fn.MEASURED["static"]
+    t = str(st.message)
+    assert "soil='static'" in t and "SOILDYN" in t and f"{ms['within_2pct']} yields within 2 %" in t
+    assert "FLSC8101 t02" in t and "not among the measured treatments" in t
+    assert fn.warning_text("UFGA8201_t01") is None  # a measured treatment's own season: no warning
+    assert "is one of them" in str(fn.warning_text("SIAZ9501_t03", "static"))
+    assert "not among" not in str(fn.warning_text("UFGA8201_t01", "static"))
+    assert "not among the runs" in str(fn.warning_text("UFGA8201_t01", shifted=True))
+
+
+def test_the_static_soil_is_the_static_build(tree: tuple[Path, Path], exp: Any) -> None:
+    """``soil="static"``: the season of the static soil's build (the labelled deviation), bit for bit."""
+    eng, fxp = tree
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", fn.NitrogenSoilWarning)
+        s = exp.run(1, nitrogen="ceres", soil="static")
+    r = cnf.ceres_n_free_run_inputs(
+        fxp, 1, None, None, engine=eng, soilprop="static", extend_days=ajd.PAD_DAYS
+    )
+    assert s.inputs.notes["soilprop"] == "static" and "soil_prop" not in s.outputs
+    o = r.simulate(None, pad_days=ajd.PAD_DAYS)
+    lo, ls = leaves(o), leaves(s.outputs)
+    assert set(lo) == set(ls)
+    for k, v in lo.items():
+        assert v.tobytes() == ls[k].tobytes(), k
 
 
 def test_a_cultivar_and_the_batch(exp: Any, season: Any) -> None:
@@ -209,6 +256,9 @@ def test_a_cultivar_and_the_batch(exp: Any, season: Any) -> None:
 def test_the_refusals(exp: Any) -> None:
     with pytest.raises(ValueError, match="one of"):
         exp.run(1, nitrogen="on")
+    for call in (exp.run, exp.inputs, exp.scenarios, exp.run_batch):
+        with pytest.raises(ValueError, match="soil='dynamic': one of"):
+            call(1, nitrogen="ceres", soil="dynamic")
     with pytest.raises(NotImplementedError, match="float64"):
         exp.run(1, nitrogen="ceres", precision="float32")
     with pytest.raises(NotImplementedError, match="soil_evaporation"):
@@ -222,6 +272,93 @@ def test_the_refusals(exp: Any) -> None:
     other = dataclasses.replace(MAIZE, nitrogen=("off",))
     with pytest.raises(ValueError, match="not available"):
         fn.check("ceres", other)
+
+
+def test_the_reference_takes_the_spelling_of_every_call(exp: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``reference(nitrogen=)`` takes ``"off"`` / ``"ceres"`` (``NITRO = N`` / ``Y``) and refuses anything
+    else, a bool included, before running DSSAT."""
+    seen: list[bool] = []
+
+    class _Stop(Exception):
+        pass
+
+    def run_ref(trno: int, tag: str, **kw: Any) -> Any:
+        seen.append(kw["nitrogen"])
+        raise _Stop
+
+    monkeypatch.setattr(exp, "_run_ref", run_ref)
+    for value, nitro in (("off", False), ("ceres", True)):
+        with pytest.raises(_Stop):
+            exp.reference(1, nitrogen=value)
+        assert seen[-1] is nitro, value
+    n = len(seen)
+    for bad in ("no", True, False, "CERES"):
+        with pytest.raises(ValueError, match="one of"):
+            exp.reference(1, nitrogen=bad)
+    assert len(seen) == n  # nothing ran
+    assert inspect.signature(ajd.Experiment.reference).parameters["nitrogen"].default == "off"
+    assert ajd.Reference.__dataclass_fields__["nitrogen"].default == "off"
+
+
+def _measured_as_ncal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Count the synthetic treatment 1 among the measured runs, its committed FileX as the measured
+    content (the warnings' logic on a measured treatment without the engine's files)."""
+    import hashlib
+
+    from agrijax.calib.workflow import _normalised
+
+    monkeypatch.setattr(fn, "MEASURED_RUNS", fn.MEASURED_RUNS | {f"{EXP}_t01"})
+    digest = hashlib.sha256(_normalised(NCAL / f"{EXP}.MZX")).hexdigest()
+    monkeypatch.setattr(fn, "MEASURED_FILES", {**fn.MEASURED_FILES, EXP: digest})
+
+
+def _n_warnings(call: Any) -> list[str]:
+    with warnings.catch_warnings(record=True) as got:
+        warnings.simplefilter("always")
+        call()
+    return [str(w.message) for w in got if issubclass(w.category, fn.NitrogenSoilWarning)]
+
+
+def test_a_measured_experiment_is_measured_by_content(
+    tree: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The measured file in another directory runs without the warning; a copy with one changed number
+    warns that it differs from the measured experiment."""
+    _measured_as_ncal(monkeypatch)
+    eng, fxp = tree
+    assert fn.measured_file(fxp)
+    same = tmp_path / "same"
+    shutil.copytree(fxp.parent, same)
+    assert (
+        _n_warnings(lambda: ajd.experiment(same / fxp.name, data_root=eng).inputs(1, nitrogen="ceres")) == []
+    )
+    mod = tmp_path / "mod"
+    shutil.copytree(fxp.parent, mod)
+    text = (mod / fxp.name).read_text()
+    (mod / fxp.name).write_text(text.replace("CALIBRATION TEST", "CALIBRATION COPY", 1))
+    assert not fn.measured_file(mod / fxp.name)
+    got = _n_warnings(lambda: ajd.experiment(mod / fxp.name, data_root=eng).inputs(1, nitrogen="ceres"))
+    assert len(got) == 1 and "differs from the measured DSSAT example" in got[0], got
+
+
+def test_shifted_scenarios_of_a_measured_treatment_warn(exp: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The treatment's own season is measured, its scenarios on another sowing date are not: the
+    scenarios with a shift warn, the unshifted ones do not."""
+    _measured_as_ncal(monkeypatch)
+    assert fn.warning_text(f"{EXP}_t01") is None
+    assert _n_warnings(lambda: exp.scenarios(1, nitrogen="ceres")) == []
+    got = _n_warnings(lambda: exp.scenarios(1, sowing_shift=[0, 7], nitrogen="ceres"))
+    assert len(got) == 1 and "other weather years or sowing dates" in got[0], got
+
+
+def test_scenarios_check_the_weather_of_the_scenarios_year(exp: Any) -> None:
+    """The weather a scenario needs is checked on its own start day: the fixture holds 1990-060 to
+    1990-334 in ``NCAL9001.WTH`` (station ``NCAL``), so 1991 and a shift past day 334 are refused before
+    anything is built, naming the scenario."""
+    with pytest.raises(ValueError, match=r"\(1991, 0\).*NCAL9101\.WTH"):
+        exp.scenarios(1, years=[1990, 1991])
+    with pytest.raises(ValueError, match=r"\(1990, 300\)"):
+        exp.scenarios(1, sowing_shift=[0, 300])
 
 
 def test_the_exports_carry_the_nitrogen_columns(season: Any, tmp_path: Path) -> None:
@@ -261,6 +398,14 @@ def test_nitrogen_off_is_the_default_everywhere() -> None:
         ajd.Experiment.weather_sensitivity,
     ):
         assert inspect.signature(fn_).parameters["nitrogen"].default == "off", fn_.__name__
+    for fn_ in (
+        ajd.Experiment.run,
+        ajd.Experiment.inputs,
+        ajd.Experiment.scenarios,
+        ajd.Experiment.run_batch,
+    ):
+        assert inspect.signature(fn_).parameters["soil"].default == "computed", fn_.__name__
+    assert ajd.Scenarios.__dataclass_fields__["soil"].default == "computed"
     assert ajd.Season.__dataclass_fields__["nitrogen"].default == "off"
     assert MAIZE.nitrogen == fn.NITROGEN
     from agrijax.calib.workflow import NITROGEN

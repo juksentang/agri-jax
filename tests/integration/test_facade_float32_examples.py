@@ -13,7 +13,7 @@ example data only (no instrumented-engine tables, no DSSAT run).
   percentile, largest, the count above 1e-3) and the stage dates.
 
 Each figure is printed (``-s``) so the note can quote this run, and asserted near its quoted value:
-the counts exactly (57 treatments run, 19 refused, one yield difference above 1e-3), the differences
+the counts exactly (45 treatments run, 31 refused, one yield difference above 1e-3), the differences
 below about twice the quoted figure (float32 on the CPU is deterministic, so a change of the program
 that moves a figure past its quoted digit fails here and the note is measured again).
 """
@@ -40,9 +40,14 @@ pytestmark = [
 MAIZE = DSSAT_ENGINE / "example_data" / "Maize"
 CPU = {"device": "cpu"}
 #: the seasons: treatments run and refused, and bounds near the quoted relative differences of float32
-#: against float64 (yield median 2.7e-7, largest 1.5e-2, one above 1e-3; tops median 5.2e-7, largest 7.0e-3)
-SEASONS_RUN = 57
-SEASONS_REFUSED = 19
+#: against float64 (yield median 3.79e-7, largest 1.51e-2 at BRPI0202 t04, one above 1e-3; tops largest
+#: 7.0e-3 there; the tops median 5.2e-7 was measured on the earlier 57 and is not re-measured on the 45).
+#: 31 refused: the 19 that need a DSSAT process Agri-JAX does not implement, and the 12 treatments with
+#: observed pest damage (IUAF9902 and IUAF9903, treatments 2 to 7: DISES = Y and damage after planting in
+#: their T files; treatment 1, "No Damage", stays). Agri-JAX simulates no pest damage; these 12 used to run
+#: with the damage silently ignored, so they are refused like the nitrogen day refuses them.
+SEASONS_RUN = 45
+SEASONS_REFUSED = 31
 SEASON_YIELD_MEDIAN_RTOL = 5e-7
 SEASON_YIELD_MAX_RTOL = 2e-2
 SEASON_YIELD_ABOVE_1E3 = 1

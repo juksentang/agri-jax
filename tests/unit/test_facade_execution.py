@@ -259,7 +259,6 @@ class _Inputs:
     nl = 2
     mesev = "S"
     days = np.array([2020001, 2020002, 2020003])
-    series = {"dlayr_end": np.full((3, 2), 10.0)}
     harvest = "M"
 
     def last_real_day(self, pad_days: int = 0) -> int:
@@ -289,6 +288,7 @@ class _Inputs:
             "gwad": np.linspace(0, 5e3, n)[:, None],
             "istage": stage,
             "soil_sw": np.full((n, self.nl), 0.2),
+            "soil_dlayr": np.full((n, self.nl), 10.0),
         }
 
     # the float32 route builds the trees from these
@@ -383,6 +383,7 @@ def test_run_with_float32_rounds_the_inputs_once_and_runs_with_x64_off(monkeypat
             "gwad": f(50.0),
             "istage": stage,
             "soil_sw": np.full((1, n, 2), 0.2, dtype=np.float32),
+            "soil_dlayr": np.full((1, n, 2), 10.0, dtype=np.float32),
         }
 
     monkeypatch.setattr("agrijax.core.runtime.run_sites", run_sites)
@@ -431,7 +432,14 @@ def _day_outputs(n: int) -> dict[str, np.ndarray]:
     stage = np.full((1, n, 1), 4, dtype=np.int32)
     stage[0, -1] = 10
     z = np.ones((1, n, 1), dtype=np.float32)
-    return {"lai": z, "cwad": z, "gwad": z, "istage": stage, "soil_sw": np.full((1, n, 2), 0.2, np.float32)}
+    return {
+        "lai": z,
+        "cwad": z,
+        "gwad": z,
+        "istage": stage,
+        "soil_sw": np.full((1, n, 2), 0.2, np.float32),
+        "soil_dlayr": np.full((1, n, 2), 10.0, np.float32),
+    }
 
 
 def test_a_block_applies_to_run_and_the_plain_call_in_it_runs_the_block_options(monkeypatch):
@@ -556,7 +564,9 @@ def test_run_batch_forwards_the_options(monkeypatch):
     monkeypatch.setattr(
         ajd.Experiment,
         "scenarios",
-        lambda self, treatment, *, years=None, sowing_shift=(0,), soil_evaporation=None, nitrogen="off": _S(),
+        lambda self, treatment, *, years=None, sowing_shift=(0,), soil_evaporation=None, nitrogen="off", soil="computed": (
+            _S()
+        ),
     )
     assert exp.run_batch(1, {"G2": [1.0]}, device="cpu", precision="float32") == "batch"
     assert seen == [({"G2": [1.0]}, fx.Options("float32", "cpu"))]

@@ -26,7 +26,7 @@ RZWQM2 (:func:`run_rzwqm`)
 DSSAT-CSM (:func:`run_dscsm`)
     The run directory is staged the way the research group's DSSAT batch runner does it:
     experiment files, engine ``*.CDE``/``DSCSM048.CTR``/``MODEL.ERR``/
-    ``DSSATPRO.*``, ``StandardData`` and ``Genotype``, soil and weather files, and the
+    ``DSSATPRO.*``, ``StandardData``, ``Genotype`` and ``Pest``, soil and weather files, and the
     ``DSSATPRO.v48`` paths rewritten from ``C:\\DSSAT48`` to the run directory. ``*.OUT`` files of
     ``exp_dir`` are not staged. :func:`check_dscsm_outputs` then rejects runs that exited 0 but
     stopped or ended a season early (``STOP`` / ``ERROR.OUT`` / WARNING.OUT termination messages /
@@ -726,7 +726,10 @@ def run_dscsm(
             if (bindir / n).is_file():
                 shutil.copy2(bindir / n, run_dir / n)
                 _rewrite_dssatpro(run_dir / n, run_dir)
-        for sub in ("StandardData", "Genotype"):
+        # Pest: the pest coefficient file <CROP><MODEL(3:8)>.PST (MZCER048.PST) is looked up in the
+        # run directory first (InputModule/ipexp.for:547-553); it is opened only when DISES = Y
+        # (Plant/Generic-Pest/IPPARM.for:66-80), so runs without pests do not depend on it
+        for sub in ("StandardData", "Genotype", "Pest"):
             d = bindir / sub
             if d.is_dir():
                 for f in d.iterdir():

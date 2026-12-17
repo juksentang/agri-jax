@@ -1475,6 +1475,7 @@ def residue_refusals(x: Mapping[str, Any], trno: int) -> list[str]:
         apps = residue_applications(x, trno, read_residue_table(None), first_day=_first_day(x, trno))
     except (ValueError, NotImplementedError) as e:
         return [f"organic residue applications: {e}"]
+    apps = [a for a in apps if a.residue > 0]  # a row without an amount adds nothing (OM_Place)
     if any(a.surface_share for a in apps):
         return [
             "applied residue left on the surface (RINP < 100 or no depth): the mulch of SoilOrg "

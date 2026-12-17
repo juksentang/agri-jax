@@ -8,8 +8,14 @@ entries, the season readout, the censoring, the batching (runs grouped by soil l
 ``MESEV``, each group run over its longest season plus ``pad_days`` days), the chunking, the per-treatment
 loss and the statistics are the base class's; this class builds the nitrogen day's program instead of
 the maize day's. The run objects pad their own forcing (:meth:`~agrijax.sites.ceres_n_free_run.
-CeresNFreeRun.forcing`: nothing is applied on a padded day) and their last real day is the season's last
-day, so the readout never reads a padded day and no run of a group reads another.
+CeresNFreeRun.forcing`: nothing is applied on a padded day). A run's last real day is its season's last
+day plus up to ``pad_days`` real days of its extension (``extend_days``: the real weather after the
+season, harvest at maturity); the readout reads the season's own days, never a padded day, and no run of
+a group reads another.
+
+The soil properties are the runs' own (:attr:`~agrijax.sites.ceres_n_free_run.CeresNFreeRun.
+soilprop_form`): the series of the slot (the replayed or the static soil) or ``SOILDYN`` computed in the
+day (``soilprop="computed"``); every run of the simulator has the same form.
 
 The parameter space is the base class's default (the six ``MZCER048.CUL`` coefficients) or any space of
 cultivar coefficients (``"cultivar.<name>"``, e.g. the opt-in nitrogen space of
@@ -100,6 +106,10 @@ class NDaySimulator(DaySimulator):
                 )
         if soil is not None and any(m is not None for m in soil):
             raise ValueError("NDaySimulator: soil layer maps are not used on the nitrogen day (soil=None)")
+        forms = {getattr(r, "soilprop_form", "series") for r in runs}
+        if len(forms) > 1:
+            raise ValueError(f"NDaySimulator: the runs mix the soil properties' forms {sorted(forms)}")
+        self.soilprop_form = forms.pop() if forms else "series"
         super()._build(
             runs,
             entries,
@@ -145,8 +155,11 @@ class NDaySimulator(DaySimulator):
                     out[w] = first(d["evap"]) + first(d["ep"]) if w == "et" else d["soil_sw"][int(w[2:]) - 1]
             return out
 
-        model = day_dssat486_n(N_SLOT, soil_n=SOIL_N).compile(
-            n_day_processes(N_SLOT, mesev=g[1], soil_n=SOIL_N), outputs=outputs, exact_lags=True
+        form = self.soilprop_form
+        model = day_dssat486_n(N_SLOT, soil_n=SOIL_N, soilprop=form).compile(
+            n_day_processes(N_SLOT, mesev=g[1], soil_n=SOIL_N, soilprop=form),
+            outputs=outputs,
+            exact_lags=True,
         )
         step = jax.vmap(model.compile(), in_axes=(0, 0, 0))
         n_days = self.n_days[g]

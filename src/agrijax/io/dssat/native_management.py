@@ -240,6 +240,15 @@ def switches(x: Mapping[str, Any], trno: int) -> Switches:
     )
 
 
+def _residue_applied(x: Mapping[str, Any], mr: int) -> bool:
+    """Whether the residue level ``mr`` (> 0) of the FileX ``x`` applies any residue (a row with
+    ``RAMT > 0``, or no rows read): a level whose rows all carry no amount adds nothing (``OM_Place``),
+    so its refusal does not name the residue processes."""
+    sec = next((v for k, v in x.items() if str(k).upper().startswith("RESID")), {}) or {}
+    rows = (sec.get(mr) or {}).get("rows", [])
+    return not rows or any(not (_num(r.get("RAMT")) <= 0.0) for r in rows)
+
+
 def _num(v: Any) -> float:
     if v is None:
         return math.nan
@@ -426,8 +435,14 @@ def unsupported_features(
         out.append("environment modifications (ME level; WTHMOD) not implemented")
     if int(tr.get("MT", 0) or 0) > 0 and sw.till in ("Y", "R"):
         out.append("tillage (MT level; SOILDYN TillEvent soil changes) not implemented")
-    if int(tr.get("MR", 0) or 0) > 0 and sw.resid != "N":
-        if nitrogen == "ceres":
+    mr = int(tr.get("MR", 0) or 0)
+    if mr > 0 and sw.resid != "N":
+        if not _residue_applied(x, mr):
+            out.append(
+                f"organic residue level MR = {mr} without an amount (RAMT = 0 on every row): "
+                "not validated against a reference run"
+            )
+        elif nitrogen == "ceres":
             from .native_n import residue_refusals
 
             out.extend(residue_refusals(x, trno))

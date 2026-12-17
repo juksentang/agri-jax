@@ -10,6 +10,8 @@
   irrigation) are zero although the fixture applies fertiliser and irrigation in the season, fewer days
   than the season raise, and a season of the nitrogen day over ``n_days + 60`` days is finite on every
   output and equal to the unpadded season on the real days;
+* the computed soil's ``SOILDYN`` baseline: ``COARSE`` against the texture classes worked out by hand,
+  ``MEINF`` from the experiment's ``INFIL`` (``N`` turns the organic-matter block off);
 * the module imports nothing from ``tests``.
 
 The builder and the nitrogen day run in float64 only (the CI float32 pass skips those tests).
@@ -30,6 +32,7 @@ import pytest
 
 from agrijax.iface.nitrogen import SoilNAdditions, SoilOmAdditions
 from agrijax.sites import ceres_n_free_run as cnf
+from agrijax.sites import soil_n_side
 
 FIX = Path(__file__).resolve().parents[1] / "fixtures" / "dssat"
 NCAL = FIX / "n_calib"
@@ -95,7 +98,7 @@ def leaves(tree: Any) -> dict[str, np.ndarray]:
 def test_missing_n_tables_on_an_empty_directory(tmp_path: Path) -> None:
     miss = cnf.missing_n_tables(EXP, 1, tmp_path)
     names = {p.name for p in miss}
-    assert {f"{EXP}_t01_soil_drivers.npz", f"{EXP}_t01_soilprop_n_on.npz"} <= names
+    assert {f"{EXP}_t01_soil_drivers.npz", f"{EXP}_t01_soil_props_on.npz"} <= names
     assert all(p.is_relative_to(tmp_path) for p in miss)
     assert any(p.is_relative_to(tmp_path / cnf.N_ON) for p in miss)  # the nitrogen-on water tables
 
@@ -127,7 +130,7 @@ def test_padding_zeroes_an_application_on_the_last_real_day(pad: int) -> None:
         cum_res_wt=jnp.where(last, 4000.0, rec.cum_res_wt),
         cum_res_n=jnp.where(last, 80.0, rec.cum_res_n),
     )
-    out = cnf._pad_record(rec, nd, nd + pad, cnf.OM_ADDITIONS, cnf.OM_HELD)
+    out = soil_n_side.pad_record(rec, nd, nd + pad, cnf.OM_ADDITIONS, cnf.OM_HELD)
     for f in cnf.OM_ADDITIONS:
         v, v0 = np.asarray(getattr(out, f)), np.asarray(getattr(rec, f))
         assert v.shape[0] == nd + pad, f
@@ -233,3 +236,82 @@ def test_padded_season_of_the_nitrogen_day(built: Any) -> None:
             np.testing.assert_allclose(v[:n], short[name], rtol=SEASON_RTOL, atol=0.0, err_msg=name)
         else:
             np.testing.assert_array_equal(v[:n], short[name], err_msg=name)
+
+
+@needs_x64
+def test_computed_soil_form_without_a_run_directory(
+    tmp_path_factory: pytest.TempPathFactory, built: Any
+) -> None:
+    """``soilprop="computed"``: the same public inputs as the static soil (forcing and state equal leaf
+    for leaf but the state's SOILDYN parts), the SOILDYN baseline on the season's first record (its
+    ``BD``, ``OC``, ``COARSE`` of the soil's texture, ``MEINF`` of the FileX), and a season whose record
+    starts from that baseline and stays finite."""
+    eng, fx = engine_tree(tmp_path_factory.mktemp("computed_soil"))
+    r = cnf.ceres_n_free_run_inputs(fx, 1, None, None, engine=eng, soilprop="computed")
+    assert r.soilprop == "computed" and r.soilprop_form == "computed" and not r.soildyn
+    assert built.soilprop_form == "series" and not built.soildyn_base
+    assert leaves(r.forcing()).keys() == leaves(built.forcing()).keys()
+    for k, v in leaves(r.forcing()).items():
+        assert v.tobytes() == leaves(built.forcing())[k].tobytes(), k
+    sp = r.soil_dyn_params()
+    rec = r.soil_record()
+    for f in ("bd", "oc", "dul", "ll", "dlayr"):
+        assert np.asarray(getattr(sp, f"{f}_init")).tobytes() == np.asarray(getattr(rec, f)).tobytes(), f
+    assert sp.real4 and sp.meinf == r.soildyn_base["meinf"]
+    assert np.asarray(sp.coarse).dtype == bool and np.asarray(sp.coarse).shape == np.asarray(rec.bd).shape
+    p = r.params()
+    assert "soil_dyn" in p and "soil_dyn" not in built.params()
+    o = r.simulate()
+    bd = np.asarray(o["soil_prop"].bd)
+    assert bd.shape[0] == r.n_days and np.all(np.isfinite(bd))
+    for k, v in leaves(o).items():
+        if np.issubdtype(v.dtype, np.floating):
+            assert np.all(np.isfinite(v)), k
+
+
+#: ``COARSE`` of the synthetic soil's seven DSSAT layers (0-5 ... 80-100 cm), worked out by hand from
+#: ``TEXTURECLASS`` (DSSAT-CSM v4.8.6.0 Soil/SoilUtilities/TextureClass.for:44-135): every horizon of
+#: ``NCAL.SOL`` has 25 % silt, the clay is 15, 18 and 20 % down to 60 cm and 22 % below, and
+#: ``SAND = 100 - CLAY - SILT`` (SOILDYN.for:654-656). With clay at most 20 % the sand is 55-60 %, at least
+#: 52, and ``SILT + 2 CLAY`` is 55-65, above 30: sandy loam (:64-67), a coarse class. With 22 % clay the
+#: sand is 53 %: not a sandy loam (clay above 20, not below 7), not a loam (silt below 28), sandy clay
+#: loam (20 <= clay < 35, silt < 28, sand >= 45; :92-95), not coarse. The layers 0-60 cm lie in the
+#: horizons with at most 20 % clay (a layer across two of them mixes 15 and 18 %, a sandy loam either
+#: way), the layers 60-80 and 80-100 cm in the 22 % horizon.
+NCAL_COARSE = (True, True, True, True, True, False, False)
+
+
+@pytest.fixture(scope="module")
+def built_computed(tmp_path_factory: pytest.TempPathFactory) -> Any:
+    if not jax.config.jax_enable_x64:
+        pytest.skip("the nitrogen day runs in float64 only")
+    eng, fx = engine_tree(tmp_path_factory.mktemp("ncal_computed"))
+    return cnf.ceres_n_free_run_inputs(fx, 1, None, None, engine=eng, soilprop="computed")
+
+
+@needs_x64
+def test_the_computed_soil_takes_coarse_from_the_texture_rule(built_computed: Any) -> None:
+    """``COARSE`` of the computed soil's baseline equals the hand-worked texture classes
+    (:data:`NCAL_COARSE`), on the run and on the parameters the day reads."""
+    rec = built_computed.soil_record()
+    np.testing.assert_array_equal(np.asarray(rec.ds), [5.0, 15.0, 30.0, 45.0, 60.0, 80.0, 100.0])
+    np.testing.assert_array_equal(built_computed.soildyn_base["coarse"], NCAL_COARSE)
+    np.testing.assert_array_equal(np.asarray(built_computed.soil_dyn_params().coarse), NCAL_COARSE)
+
+
+@needs_x64
+def test_the_computed_soil_takes_meinf_from_the_experiment(tmp_path: Path, built_computed: Any) -> None:
+    """``MEINF`` is the ``INFIL`` method of the treatment's simulation controls: ``S`` in the fixture
+    (the organic-matter block of ``SOILDYN`` runs for ``R``, ``S``, ``M``; SOILDYN.for:1056), and a copy
+    with ``INFIL = N`` turns the block off."""
+    p = built_computed.soil_dyn_params()
+    assert (built_computed.soildyn_base["meinf"], p.meinf, p.som_on) == ("S", "S", True)
+    eng, fx = engine_tree(tmp_path)
+    lines = fx.read_text().splitlines()
+    i = next(k for k, ln in enumerate(lines) if ln.startswith("@N METHODS"))
+    col = lines[i].index("INFIL") + len("INFIL") - 1  # right-aligned under its header
+    assert lines[i + 1][col] == "S"
+    lines[i + 1] = lines[i + 1][:col] + "N" + lines[i + 1][col + 1 :]
+    fx.write_text("\n".join(lines) + "\n")
+    off = cnf.ceres_n_free_run_inputs(fx, 1, None, None, engine=eng, soilprop="computed").soil_dyn_params()
+    assert (off.meinf, off.som_on) == ("N", False)

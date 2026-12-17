@@ -16,7 +16,7 @@
     res.check_dssat()                       # the calibrated .CUL row run in DSSAT
 
     n_season = exp.run(treatment=1, nitrogen="ceres")      # nitrogen on (agrijax.facade_nitrogen)
-    n_season.compare_summary(exp.reference(treatment=1, nitrogen=True))
+    n_season.compare_summary(exp.reference(treatment=1, nitrogen="ceres"))
 
 **What runs.** Agri-JAX's re-implementation of the DSSAT-CSM v4.8.6.0 maize model
 (:mod:`agrijax.models.day_dssat486`: the soil water, evaporation, transpiration, root water uptake
@@ -224,7 +224,7 @@ class Season:
         """Daily differences to ``reference`` (the DSSAT run) on the days both report, per series:
         days compared, RMSE, largest absolute difference, the reference's largest value and the
         RMSE relative to it (pandas). With nitrogen on in both (``run(..., nitrogen="ceres")``,
-        ``reference(..., nitrogen=True)``) also the nitrogen series
+        ``reference(..., nitrogen="ceres")``) also the nitrogen series
         (:data:`~agrijax.facade_nitrogen.DAILY_N`)."""
         import pandas as pd
 
@@ -334,8 +334,8 @@ class Reference:
     cultivar: dict[str, float] | None = None
     #: the crop record of the run (:attr:`Experiment.crop`)
     crop: CropModel = field(default=MAIZE, repr=False)
-    #: the run had nitrogen on (``NITRO = Y``)
-    nitrogen: bool = False
+    #: the nitrogen of the run: ``"off"`` (``NITRO = N``) or ``"ceres"`` (``NITRO = Y``)
+    nitrogen: str = "off"
 
 
 def _reference_daily(out: Path, trno: int | None = None) -> Any:
@@ -455,6 +455,8 @@ class Scenarios:
     #: the nitrogen of the scenarios (``"off"``, or ``"ceres"``: :mod:`agrijax.facade_nitrogen`; the
     #: :attr:`table` then holds no season values, :meth:`run` gives them)
     nitrogen: str = "off"
+    #: the soil properties of the scenarios with nitrogen on (:data:`agrijax.facade_nitrogen.SOILS`)
+    soil: str = "computed"
 
     def to_frame(self) -> Any:
         """:func:`agrijax.facade_export.to_frame`: :attr:`table` as a pandas table (a copy)."""
@@ -701,7 +703,7 @@ class Experiment:
     _warned: set[int] = field(default_factory=set, repr=False)
     #: the crop model of the experiment's FileX (:func:`agrijax.crops.crop_of_filex`)
     crop: CropModel = field(default=MAIZE, repr=False)
-    _warned_n: set[int] = field(default_factory=set, repr=False)
+    _warned_n: set[tuple[int, str]] = field(default_factory=set, repr=False)
 
     def __fspath__(self) -> str:
         return str(self.filex)
@@ -819,12 +821,12 @@ class Experiment:
         treatment: int,
         *,
         cultivar: Mapping[str, float] | None = None,
-        nitrogen: bool = False,
+        nitrogen: str = "off",
         soil_evaporation: str | None = None,
     ) -> Reference:
-        """``dscsm048`` on ``treatment`` (nitrogen off unless ``nitrogen=True``: ``NITRO = Y``, the
-        reference of ``run(..., nitrogen="ceres")``, its daily and summary then hold the nitrogen values
-        too), with the published
+        """``dscsm048`` on ``treatment`` (``nitrogen``: ``"off"``, the default, or ``"ceres"``:
+        ``NITRO = Y``, the reference of ``run(..., nitrogen="ceres")``, its daily and summary then hold
+        the nitrogen values too; any other value is refused as in :meth:`run`), with the published
         cultivar or the coefficients ``cultivar`` (written to a copy of ``MZCER048.CUL``; the values
         DSSAT reads, at the file's printed precision, are in :attr:`Reference.cultivar`).
         ``soil_evaporation`` runs DSSAT with the other ``MESEV`` (``"ritchie"`` or ``"salus"``,
@@ -833,13 +835,14 @@ class Experiment:
         from agrijax.io.dssat import read_summary
 
         trno = self._trno(treatment)
+        n_on = self._nitrogen(nitrogen) != "off"
         swap = None if soil_evaporation is None else facade_swap.swap_code(self, trno, soil_evaporation)
-        key = (trno, nitrogen, tuple(sorted((cultivar or {}).items())), swap)
+        key = (trno, n_on, tuple(sorted((cultivar or {}).items())), swap)
         if key in self._refs:
             return self._refs[key]
-        tag = f"ref_t{trno:02d}_{'n' if nitrogen else 'o'}_{len(self._refs)}"
+        tag = f"ref_t{trno:02d}_{'n' if n_on else 'o'}_{len(self._refs)}"
         written = None
-        kw: dict[str, Any] = {"nitrogen": nitrogen}
+        kw: dict[str, Any] = {"nitrogen": n_on}
         if swap is not None:
             kw["filex_edit"] = facade_swap.filex_edit(self, trno, swap)
         if cultivar:
@@ -849,7 +852,7 @@ class Experiment:
         out, secs = self._run_ref(trno, tag, **kw)
         row = read_summary(out / "Summary.OUT").iloc[0]
         daily, summary = _reference_daily(out), _summary_row(row)
-        if nitrogen:
+        if n_on:
             from agrijax import facade_nitrogen as fn
 
             daily = daily.merge(fn.reference_daily(out), on="yrdoy", how="left")
@@ -862,7 +865,7 @@ class Experiment:
             secs,
             written,
             self.crop,
-            bool(nitrogen),
+            "ceres" if n_on else "off",
         )
         self._refs[key] = ref
         return ref
@@ -923,7 +926,13 @@ class Experiment:
 
     # -------------------------------------------------------------- Agri-JAX runs
     @facade_call
-    def inputs(self, treatment: int, soil_evaporation: str | None = None, nitrogen: str = "off") -> Any:
+    def inputs(
+        self,
+        treatment: int,
+        soil_evaporation: str | None = None,
+        nitrogen: str = "off",
+        soil: str = "computed",
+    ) -> Any:
         """The treatment's inputs (:class:`~agrijax.sites.dssat_free_run.FreeRunInputs`), built from
         DSSAT's files without running DSSAT, with :data:`PAD_DAYS` days of real weather after the
         season. ``soil_evaporation`` swaps the soil evaporation (one of :func:`alternatives`; default
@@ -933,12 +942,13 @@ class Experiment:
         properties; :mod:`agrijax.facade_nitrogen`), with a
         :class:`~agrijax.facade_nitrogen.NitrogenSoilWarning` once per treatment."""
         trno = self._trno(treatment)
+        soil = self._soil(soil)
         if self._nitrogen(nitrogen) != "off":
             if soil_evaporation is not None:
                 from agrijax.facade_nitrogen import refuse
 
                 refuse("soil_evaporation")
-            return self._n_inputs(trno)
+            return self._n_inputs(trno, soil)
         self._nitrogen_check(trno)
         if soil_evaporation is not None:
             from agrijax import facade_swap
@@ -948,21 +958,39 @@ class Experiment:
             self._inputs[trno] = self._build(self.filex, trno)
         return self._inputs[trno]
 
+    def _wsta(self, trno: int) -> str:
+        """``WSTA`` of the field of treatment ``trno`` (the FileX ``*FIELDS``): the station, and with
+        eight characters the weather file DSSAT reads (ipexp.for:697-707)."""
+        from agrijax.io.dssat.filex import read_filex
+        from agrijax.io.dssat.native_management import treatment_levels
+
+        x = read_filex(self.filex)
+        fl = x["FIELDS"][int(treatment_levels(x, trno)["FL"])]
+        return str(fl["WSTA"]).strip()
+
     def _nitrogen(self, nitrogen: str) -> str:
         from agrijax.facade_nitrogen import check
 
         return check(nitrogen, self.crop)
 
-    def _n_inputs(self, trno: int) -> Any:
-        """The nitrogen run's inputs of ``trno`` (kept), with the static-soil warning once."""
+    def _soil(self, soil: str) -> str:
+        from agrijax.facade_nitrogen import check_soil
+
+        return check_soil(soil)
+
+    def _n_inputs(self, trno: int, soil: str = "computed") -> Any:
+        """The nitrogen run's inputs of ``trno`` on the soil ``soil`` (kept), with the warning of a run
+        outside the measurement once (:func:`~agrijax.facade_nitrogen.warning_text`)."""
         from agrijax import facade_nitrogen as fn
 
-        if trno not in self._warned_n:
-            self._warned_n.add(trno)
-            warn_caller(fn.warning_text(f"{self.name}_t{trno:02d}"), fn.NitrogenSoilWarning)
-        key = ("nitrogen", trno)
+        if (trno, soil) not in self._warned_n:
+            self._warned_n.add((trno, soil))
+            text = fn.warning_text(f"{self.name}_t{trno:02d}", soil, own_file=fn.measured_file(self.filex))
+            if text is not None:
+                warn_caller(text, fn.NitrogenSoilWarning)
+        key = ("nitrogen", trno, soil)
         if key not in self._inputs:
-            self._inputs[key] = fn.inputs(self.filex, trno, self.data, PAD_DAYS)
+            self._inputs[key] = fn.inputs(self.filex, trno, self.data, PAD_DAYS, soil)
         return self._inputs[key]
 
     def _build(self, filex: Path, trno: int) -> Any:
@@ -989,6 +1017,7 @@ class Experiment:
         precision: str | None = None,
         device: str | None = None,
         nitrogen: str = "off",
+        soil: str = "computed",
     ) -> Season:
         """One season of ``treatment`` simulated by Agri-JAX (published cultivar, or the
         coefficients ``cultivar`` replaced: the season then runs on the real weather up to
@@ -1007,32 +1036,37 @@ class Experiment:
         the CERES soil nitrogen and CERES-Maize's plant nitrogen, from the same public files
         (:mod:`agrijax.facade_nitrogen`); the season then runs on the real weather up to
         :data:`PAD_DAYS` days past the nitrogen-off season, stops at the end of the crop and holds the
-        nitrogen series and end values too. Its soil properties (bulk density, water limits,
-        ``KG2PPM``) stay at the soil file's values, which DSSAT moves with the soil organic matter: the
-        run warns with the measured spread (:class:`~agrijax.facade_nitrogen.NitrogenSoilWarning`;
-        FLSC8101 t02 and SIAZ9501 t03 differ from DSSAT by more than 2 % in yield). In float64 only,
-        without ``soil_evaporation``."""
+        nitrogen series and end values too. Its soil properties (bulk density, layer thickness, water
+        limits, ``KG2PPM``) move every day with the soil organic matter, as DSSAT's ``SOILDYN`` moves them
+        (``soil="computed"``, the default); ``soil="static"`` holds them at the soil file's values, a
+        labelled deviation that warns with its measured spread
+        (:class:`~agrijax.facade_nitrogen.NitrogenSoilWarning`). A treatment outside the measured ones
+        warns too. In float64 only, without ``soil_evaporation``. With nitrogen off ``soil`` changes
+        nothing (:data:`~agrijax.facade_nitrogen.SOILS`)."""
         if precision is not None or device is not None:
             from agrijax.facade_execution import options
 
             with options(precision, device):
                 return self.run(
-                    treatment, cultivar=cultivar, soil_evaporation=soil_evaporation, nitrogen=nitrogen
+                    treatment,
+                    cultivar=cultivar,
+                    soil_evaporation=soil_evaporation,
+                    nitrogen=nitrogen,
+                    soil=soil,
                 )
+        soil = self._soil(soil)
         if self._nitrogen(nitrogen) != "off":
-            return self._run_n(treatment, cultivar, soil_evaporation)
+            return self._run_n(treatment, cultivar, soil_evaporation, soil)
         import pandas as pd
 
         from agrijax.core.units import MM_PER_CM
         from agrijax.facade_execution import active, simulate
-        from agrijax.sites.dssat_free_run import _pad
 
         ro = self.crop.readout  # the season readout (agrijax.calib.dssat_day for maize)
         x = self.inputs(treatment, soil_evaporation)
         end_values = free_run_part(x).end_values
         pad = PAD_DAYS if cultivar else 0
         o = simulate(x, cultivar, pad_days=pad)
-        n = x.n_days + pad
         days = [int(d) for d in x.days] + [_yrdoy_add(int(x.days[-1]), i) for i in range(1, pad + 1)]
         # the season readout: the end of the crop (MDATE), read on real days only
         t_last = x.last_real_day(pad)
@@ -1050,7 +1084,7 @@ class Experiment:
             )
         )
         t_end = min(end, t_last)
-        dl = _pad(np.asarray(x.series["dlayr_end"], dtype=float), n)
+        dl = np.asarray(o["soil_dlayr"], dtype=float)[:, : x.nl]  # the day's DLAYR of the run's PS1
         swtd = np.sum(np.asarray(o["soil_sw"])[:, : x.nl] * dl, axis=-1) * MM_PER_CM
         last = t_end + 1 if cultivar else x.n_days
         daily = pd.DataFrame(
@@ -1076,7 +1110,11 @@ class Experiment:
         )
 
     def _run_n(
-        self, treatment: int, cultivar: Mapping[str, float] | None, soil_evaporation: str | None
+        self,
+        treatment: int,
+        cultivar: Mapping[str, float] | None,
+        soil_evaporation: str | None,
+        soil: str = "computed",
     ) -> Season:
         """:meth:`run` with ``nitrogen="ceres"``."""
         import pandas as pd
@@ -1084,17 +1122,15 @@ class Experiment:
         from agrijax import facade_nitrogen as fn
         from agrijax.core.units import MM_PER_CM
         from agrijax.facade_execution import active, simulate
-        from agrijax.sites.dssat_free_run import _pad
 
         if active().precision != "float64":
             fn.refuse("float32")
         ro = self.crop.readout
-        run = self.inputs(treatment, soil_evaporation, nitrogen="ceres")
+        run = self.inputs(treatment, soil_evaporation, nitrogen="ceres", soil=soil)
         x = run.x
         end_values = free_run_part(x).end_values
         pad = PAD_DAYS  # the real days after the nitrogen-off season first (the run's extension)
         o = simulate(run, cultivar, pad_days=pad)
-        n = run.n_days + pad
         days = [int(d) for d in x.days] + [_yrdoy_add(int(x.days[-1]), i) for i in range(1, pad + 1)]
         t_last = run.last_real_day(pad)
         silk, end, status = (
@@ -1111,7 +1147,7 @@ class Experiment:
             )
         )
         t_end = min(end, t_last)
-        dl = _pad(np.asarray(x.series["dlayr_end"], dtype=float), n)
+        dl = np.asarray(o["soil_dlayr"], dtype=float)[:, : x.nl]  # the day's DLAYR of the run's PS1
         swtd = np.sum(np.asarray(o["soil_sw"])[:, : x.nl] * dl, axis=-1) * MM_PER_CM
         last = t_end + 1
         series_n = fn.daily(o, last)
@@ -1158,6 +1194,7 @@ class Experiment:
         sowing_shift: Iterable[int] = (0,),
         soil_evaporation: str | None = None,
         nitrogen: str = "off",
+        soil: str = "computed",
     ) -> Scenarios:
         """``treatment`` on the weather ``years`` (default: the experiment's own) and with the whole
         management calendar moved by each of ``sowing_shift`` days (the FileX dates,
@@ -1169,7 +1206,9 @@ class Experiment:
         (:meth:`run`; :meth:`Scenarios.run` then runs it and returns yield and dates only, no nitrogen
         values; :meth:`Scenarios.reference` runs DSSAT with nitrogen on and adds DSSAT's
         :data:`~agrijax.facade_nitrogen.SUMMARY_N`); the table then holds the scenarios without season
-        values."""
+        values; ``soil`` as in :meth:`run`. The weather of a year is the file DSSAT reads for it
+        (``<WSTA><YY>01.WTH``, or the file an eight-character ``WSTA`` names when it holds that
+        year)."""
         import pandas as pd
 
         from agrijax import facade_swap
@@ -1177,19 +1216,39 @@ class Experiment:
 
         trno = self._trno(treatment)
         n_on = self._nitrogen(nitrogen) != "off"
+        soil = self._soil(soil)
         if n_on and soil_evaporation is not None:
             from agrijax.facade_nitrogen import refuse
 
             refuse("soil_evaporation")
         swap = facade_swap.swap_code(self, trno, soil_evaporation)
         text = facade_swap.swapped_text(self, trno, swap)
-        base = self.inputs(trno, nitrogen=nitrogen)
+        base = self.inputs(trno, nitrogen=nitrogen, soil=soil)
         y0 = int(base.days[0]) // 1000
         ys = [y0] if years is None else [int(y) for y in years]
         wdir = self.data / "example_data" / "Weather"
-        miss = [y for y in ys if not (wdir / f"{self.station}{y % 100:02d}01.WTH").is_file()]
+        wsta = self._wsta(trno)
+        sowing_shift = [int(sh) for sh in sowing_shift]  # iterated three times below
+        doy0 = int(base.days[0]) % 1000  # the shift keeps the day of year, then moves by the days
+        miss = {}
+        for y in ys:
+            for sh in sowing_shift:
+                why = _weather_missing(wdir, wsta, _yrdoy_add(y * 1000 + doy0, sh))
+                if why is not None:
+                    miss[(y, sh)] = why
         if miss:
-            raise ValueError(f"no weather file {self.station}YY01.WTH in {wdir} for the years {miss}")
+            raise ValueError(
+                f"no weather in {wdir} for the scenarios (year, sowing_shift) {sorted(miss)}: "
+                + "; ".join(sorted(set(miss.values())))
+            )
+        if n_on and any((y, sh) != (y0, 0) for y in ys for sh in sowing_shift):
+            from agrijax import facade_nitrogen as fn
+
+            text_w = fn.warning_text(
+                f"{self.name}_t{trno:02d}", soil, shifted=True, own_file=fn.measured_file(self.filex)
+            )
+            if text_w is not None:
+                warn_caller(text_w, fn.NitrogenSoilWarning)
         rows, runs, files = [], [], []
         tag = f"_{swap}" if swap else ""  # the swapped files do not overwrite the experiment's own
         for y in ys:
@@ -1199,7 +1258,7 @@ class Experiment:
                 if n_on:
                     from agrijax.facade_nitrogen import inputs as n_inputs
 
-                    r = n_inputs(fx, trno, self.data, PAD_DAYS)
+                    r = n_inputs(fx, trno, self.data, PAD_DAYS, soil)
                 else:
                     r = self._build(fx, trno)
                 runs.append(r)
@@ -1221,6 +1280,7 @@ class Experiment:
             _exp=self,
             crop=self.crop,
             nitrogen=nitrogen,
+            soil=soil,
         )
 
     @facade_call
@@ -1235,9 +1295,10 @@ class Experiment:
         precision: str | None = None,
         device: str | None = None,
         nitrogen: str = "off",
+        soil: str = "computed",
     ) -> BatchResult:
         """:meth:`scenarios` then :meth:`Scenarios.run` (one call; keep the scenarios to rerun
-        without recompiling); ``soil_evaporation`` and ``nitrogen`` as in :meth:`scenarios`,
+        without recompiling); ``soil_evaporation``, ``nitrogen`` and ``soil`` as in :meth:`scenarios`,
         ``precision`` and ``device`` as in :meth:`Scenarios.run`."""
         if precision is not None or device is not None:
             from agrijax.facade_execution import options
@@ -1250,6 +1311,7 @@ class Experiment:
                     sowing_shift=sowing_shift,
                     soil_evaporation=soil_evaporation,
                     nitrogen=nitrogen,
+                    soil=soil,
                 )
         return self.scenarios(
             treatment,
@@ -1257,6 +1319,7 @@ class Experiment:
             sowing_shift=sowing_shift,
             soil_evaporation=soil_evaporation,
             nitrogen=nitrogen,
+            soil=soil,
         ).run(cultivar)
 
     @facade_call
@@ -1423,10 +1486,9 @@ def calibrate(
     get the DSSAT reference program when they run. ``soil_evaporation`` calibrates on the swapped
     soil evaporation (``"ritchie"`` or ``"salus"``, :func:`alternatives`; needs the native inputs): the
     calibration and its DSSAT check both run on the swap. ``nitrogen="ceres"`` (the spelling of
-    :meth:`Experiment.run`) calibrates with nitrogen on, on the measured daily soil properties of DSSAT's
-    nitrogen-on runs (:data:`agrijax.calib.workflow.CERES_N_SOILPROP`): those files come from an
-    instrumented DSSAT build and are not distributed, so without them the call is refused with the
-    reason; :meth:`Experiment.run` with ``nitrogen="ceres"`` needs only the public files."""
+    :meth:`Experiment.run`) calibrates with nitrogen on, the soil properties computed in the day
+    (:data:`agrijax.calib.workflow.CERES_N_SOILPROP`), on the public files and ``dscsm048``'s reference
+    runs (:data:`agrijax.calib.workflow.CERES_N_ADMITTED`)."""
     from agrijax.calib.workflow import calibrate as _calibrate
     from agrijax.facade_execution import require_default_options
 
@@ -1468,3 +1530,27 @@ def alternatives(experiment: Any = None, treatment: int | None = None) -> Any:
     from agrijax import facade_swap
 
     return facade_swap.alternatives(experiment, treatment)
+
+
+def _weather_missing(wdir: Path, wsta: str, start: int) -> str | None:
+    """Why the weather of a season starting on ``start`` (``YYYYDDD``) is not in ``wdir`` for the station
+    ``wsta`` by DSSAT's rule (``None`` when it is): the file ``<WSTA><YY>01.WTH`` of the start year for a
+    four-character ``WSTA``, the file ``<WSTA>.WTH`` an eight-character one names (which must hold the
+    start day), then the four-character fallback ``<WSTA(1:4)>.WTH`` (ipexp.for:697-707, 759-768)."""
+    from agrijax.io.dssat._cache import shared
+    from agrijax.io.dssat.native_crop import weather_file_name
+    from agrijax.io.dssat.wth import read_wth
+
+    year = int(start) // 1000
+    name = weather_file_name(wsta, year)
+    for f in (name, f"{wsta[:4]}.WTH"):
+        p = wdir / f
+        if not p.is_file():
+            continue
+        if len(wsta) <= 4 and f == name:
+            return None
+        days = shared(read_wth, p, dssat_spans=True)["date"].dt.strftime("%Y%j").astype(int)  # read only
+        if int(days.iloc[0]) <= int(start) <= int(days.iloc[-1]):
+            return None
+        return f"{f} holds {int(days.iloc[0])}-{int(days.iloc[-1])}, not the start {int(start)}"
+    return f"neither {name} nor {wsta[:4]}.WTH"

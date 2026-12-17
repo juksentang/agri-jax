@@ -40,7 +40,7 @@ pytestmark = [
 #: float32 against float64 on UFGA8201: relative difference of the yield and of the biomass at maturity
 #: of one season. Measured (rorqual CPU node, JAX 0.10.2): at most 3.3e-7 over treatments 4 and 6 and a
 #: changed cultivar. The bound is 30 times that; across the maize example treatments the spread is
-#: wider (tests/integration/test_facade_float32_examples.py: median 2.7e-7, 56 of 57 within 1e-3,
+#: wider (tests/integration/test_facade_float32_examples.py: median 3.8e-7, 44 of 45 within 1e-3,
 #: largest 1.5e-2 in one treatment)
 SEASON_RTOL = 1e-5
 #: ... the daily LAI, tops, grain and soil-water series, relative to the series' largest value

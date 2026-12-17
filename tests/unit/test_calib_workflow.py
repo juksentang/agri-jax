@@ -773,7 +773,8 @@ def _fake_setup(tmp_path, monkeypatch):
             summary={"HWAM": 1.0},
         )
 
-    def dssat_run(filex, trno, dest, engine, cultivar, cul_file, root=None):
+    def dssat_run(filex, trno, dest, engine, cultivar, cul_file, root=None, nitrogen=False):
+        assert nitrogen is False  # the twin calibrates with nitrogen off
         row = read_cul(cul_file).loc[cultivar[1]]
         th = np.asarray([[float(row[n]) for n in CUL_ORDER]])
         ents = [Entry(E_DATE, 4), Entry(E_DATE, 10), Entry(E_FINAL, I_GWAD)]

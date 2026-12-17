@@ -14,7 +14,7 @@ runs ``n/ref_n_on_trt/<key>/Summary.OUT``, which hold no ``DSSAT48.INP``):
 * the weather file and its header: the run's (``WEATHERW`` of ``DSSAT48.INP``) and the FileX's
   (``<WSTA><YY>01.WTH``) are the same, and the harness's;
 * the admitted set of ``calibrate(nitrogen="ceres")`` is the measured set of ``sets.json`` (key
-  ``A_N``) minus :data:`KNOWN` (empty);
+  ``maize_n``) minus :data:`KNOWN` (empty);
 * the simulator's season readout equals the harness's ``simulate_soil`` (yield within
   :data:`REPLAY_ROW_RTOL`, emergence, silking and maturity equal) with one simulator per treatment, and
   one simulator over the seven gives each treatment its single-run values (dates and end status equal,
@@ -22,9 +22,9 @@ runs ``n/ref_n_on_trt/<key>/Summary.OUT``, which hold no ``DSSAT48.INP``):
 
 Slow tier, the path ``calibrate`` takes: the 43 of the measured set through ``_reference_inputs_n`` (its
 own fresh ``dscsm048`` run), the builder and the simulator, against the one-treatment ``NITRO = Y`` runs'
-``Summary.OUT`` (dates equal, ``HWAM`` within ``DSSAT_YIELD_RTOL``) and against the accepted replay rows
-(``validation/n_day/accept_c8424e2/vn4_free_all.json``, opened only with its sha256
-:data:`ACCEPTED_SHA256`: the yield within :data:`REPLAY_ROW_RTOL`, ``ADAT`` and ``MDAT`` equal), run
+``Summary.OUT`` (dates equal, ``HWAM`` within ``DSSAT_YIELD_RTOL``) and against the harness's season of
+the same soil form (``build_soil(..., soilprop="computed")`` on the same run directory and
+``simulate_soil``: the yield within :data:`REPLAY_ROW_RTOL`, ``ADAT`` and ``MDAT`` equal), run
 singly and in one simulator over all 43 (each row within :data:`GROUP_RTOL` of its single-run value; one
 batch group holds runs of unequal length); the rows go to
 ``<data-dir>/n/validation/n_day/calib_n_tables_all.json`` with its ``.meta.json``. ``NUCM`` is not
@@ -33,8 +33,6 @@ compared: the simulator reads no nitrogen output.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import time
 from pathlib import Path
@@ -77,12 +75,9 @@ KNOWN: dict[str, str] = {}
 #: run's last real day and no run reads another, so the difference is zero or the rounding of the
 #: batched program
 GROUP_RTOL = 1e-12
-#: the simulator's grain weight against the harness's ``simulate_soil`` and the accepted replay rows:
+#: the simulator's grain weight against the harness's ``simulate_soil`` (both tiers):
 #: the simulator's vmapped program is not the harness's scan, so bit equality is not assumed
 REPLAY_ROW_RTOL = 1e-9
-#: the accepted replay rows of the 43 (the nitrogen day's accepted gate) and their sha256
-ACCEPTED = Path("n") / "validation" / "n_day" / "accept_c8424e2" / "vn4_free_all.json"
-ACCEPTED_SHA256 = "a2a3c564265191d449a4e2a91f41c3510d42cc331a993db2f632a96c4a878db1"
 #: the one-treatment NITRO = Y reference runs
 N_ON_RUNS = Path("n") / "ref_n_on_trt"
 #: the report of the slow tier
@@ -280,11 +275,6 @@ def test_the_nitrogen_on_set_through_the_calibrate_path(
 
     keys = _keys(data_dir, h.N_SET)
     assert len(keys) == h.N_ON_COUNT
-    acc = data_dir / ACCEPTED
-    assert acc.is_file(), acc
-    assert hashlib.sha256(acc.read_bytes()).hexdigest() == ACCEPTED_SHA256, acc
-    accepted = {r["run"]: r for r in json.loads(acc.read_text())}
-    assert set(accepted) == set(keys)
     work = tmp_path_factory.mktemp("n_calib_all")
     t0 = time.perf_counter()
 
@@ -296,6 +286,11 @@ def test_the_nitrogen_on_set_through_the_calibrate_path(
     with ThreadPoolExecutor(max_workers=max(1, _jobs())) as ex:
         runs = list(ex.map(inputs, keys))
     print(f"inputs of the 43: {time.perf_counter() - t0:.1f} s")
+    assert all(r.soilprop == wf.CERES_N_SOILPROP == "computed" for r in runs)
+    accepted = {}  # the harness's season of the same soil form on the same run directory
+    for k, run in zip(keys, runs, strict=True):
+        r = h.build_soil(k, run.out, data_dir, source="native", soilprop="computed")
+        accepted[k] = h.compare(r, h.simulate_soil(r)[0])
     rows: list[dict[str, Any]] = []
     bad: list[str] = []
     single: dict[str, dict[str, Any]] = {}
@@ -310,30 +305,30 @@ def test_the_nitrogen_on_set_through_the_calibrate_path(
     groups = {f"{g[0]} {g[1]}": [runs[i].n_days for i in idx] for g, idx in sim.groups.items()}
     print("groups (nl mesev): n_days", groups, "padded", {f"{g[0]} {g[1]}": n for g, n in sim.n_days.items()})
     assert any(len(set(v)) > 1 for v in groups.values()), groups
-    worst = {"dssat": 0.0, "replay": 0.0, "group": 0.0}
+    worst = {"dssat": 0.0, "harness": 0.0, "group": 0.0}
     for k, run in zip(keys, runs, strict=True):
         s, g, a = single[k], grouped[k], accepted[k]
         ref = _reference_row(data_dir, k)
         hwam = float(ref["HWAM"])
         rel_dssat = _rel(s["yield"], hwam)
         dates_dssat = s["dates"]["silking"] == int(ref["ADAT"]) and s["end"] == int(ref["MDAT"])
-        rel_replay = _rel(s["yield"], float(a["yield"]))
-        dates_replay = all(s["dates"][d] == a["dates"][d]["ours"] for d in ("silking", "maturity"))
+        rel_harness = _rel(s["yield"], float(a["yield"]))
+        dates_harness = all(s["dates"][d] == a["dates"][d]["ours"] for d in ("silking", "maturity"))
         rel_group = _rel(g["yield"], s["yield"])
-        worst = {"dssat": max(worst["dssat"], rel_dssat), "replay": max(worst["replay"], rel_replay),
+        worst = {"dssat": max(worst["dssat"], rel_dssat), "harness": max(worst["harness"], rel_harness),
                  "group": max(worst["group"], rel_group)}  # fmt: skip
         row = {
             "run": k, "n_days": run.n_days, "n_layer": run.nl, "mesev": run.mesev, "hwam": hwam,
             "yield": s["yield"], "yield_rel": rel_dssat, "dates": s["dates"], "end": s["end"],
             "adat_ref": int(ref["ADAT"]), "mdat_ref": int(ref["MDAT"]), "status": s["status"],
             "dssat_ok": bool(dates_dssat and rel_dssat <= DSSAT_YIELD_RTOL),
-            "replay_yield": float(a["yield"]), "replay_rel": rel_replay,
-            "replay_ok": bool(dates_replay and rel_replay <= REPLAY_ROW_RTOL),
+            "harness_yield": float(a["yield"]), "harness_rel": rel_harness,
+            "harness_ok": bool(dates_harness and rel_harness <= REPLAY_ROW_RTOL),
             "group_yield": g["yield"], "group_rel": rel_group,
             "group_ok": not _same(g, s, GROUP_RTOL),
         }  # fmt: skip
         rows.append(row)
-        for c in ("dssat_ok", "replay_ok", "group_ok"):
+        for c in ("dssat_ok", "harness_ok", "group_ok"):
             if not row[c]:
                 bad.append(f"{k} {c}: {row}")
     print("largest relative yield difference", worst)

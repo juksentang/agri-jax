@@ -291,6 +291,7 @@ def test_pinned_data_files():
         "Data/Genotype/MZCER048.ECO",
         "Data/Genotype/MZCER048.SPE",
         "Data/StandardData/CO2048.WDA",
+        "Data/StandardData/FERCH048.SDA",  # the fertiliser materials of the nitrogen-on run
         "Data/StandardData/RESCH048.SDA",
     }
     assert all(len(h) == 64 for h in ex.DATA_FILES.values())

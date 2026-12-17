@@ -6,11 +6,10 @@ and the day simulator patched with a small analytic twin.
 * ``nitrogen="off"``: the refusals and warnings of the 20 nitrogen-limited treatments and of SIAZ9601
   t07 unchanged (the refusal now names ``nitrogen='ceres'``), the default space holds no nitrogen
   coefficient, :func:`_resolve_inputs` unchanged;
-* ``nitrogen="ceres"``: the 20 and SIAZ9601 t07 admitted without the nitrogen-stress warning, one
-  :class:`CalibrationWarning` with the replay text per call (none under ``"off"``), the experiments of
-  ``OUT_OF_SCOPE`` and the treatments outside the measured set refused by name, the input source always
-  the tables (``"native"`` refused naming the block), the missing nitrogen-on tables named, a gradient
-  method, ``dssat_check=True`` and the deferred ``check_dssat`` refused;
+* ``nitrogen="ceres"``: the 20 and SIAZ9601 t07 admitted without any :class:`CalibrationWarning`, the
+  experiments of ``OUT_OF_SCOPE`` and the treatments outside the measured set refused by name, the input
+  source always native (the soil computed in the day; ``"tables"`` refused saying why), no table read (the
+  data directory may be empty), a gradient method refused;
 * the order of the checks on the synthetic ``NCAL9001.MZX`` (outside the measured set): the crop, the
   soil evaporation, the measured set, and check (5), the measured file itself.
 """
@@ -34,7 +33,6 @@ from agrijax.calib.fit import CalibrationWarning
 from agrijax.calib.workflow import (
     CERES_N_ADMITTED,
     CERES_N_NOTES,
-    CERES_N_WARNING,
     NITROGEN_DATES_DIFFER,
     NITROGEN_STRESS,
     NITROGEN_STRESS_MAX,
@@ -44,7 +42,6 @@ from agrijax.calib.workflow import (
     _resolve_inputs,
     _resolve_inputs_n,
 )
-from agrijax.sites.ceres_n_free_run import missing_n_tables
 from agrijax.sites.dssat_free_run import missing_tables, treatment_key
 from agrijax.sites.dssat_inputs import yrdoy_range
 
@@ -157,8 +154,8 @@ def _observed(maize: Path) -> None:
 @pytest.fixture
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The temporary engine (fake ``dscsm048``, the committed ``MZCER048.CUL``, minimal FileX of the seven
-    measured experiments and of the two out-of-scope ones), the data directory with every nitrogen-off and
-    nitrogen-on table file present (empty), and the patched input building and simulator."""
+    measured experiments and of the two out-of-scope ones), the data directory with every nitrogen-off
+    table file present (empty; nitrogen on reads none), and the patched input building and simulator."""
     eng, data = tmp_path / "eng", tmp_path / "data"
     exe = eng / "source" / "build486" / "bin" / "dscsm048"
     exe.parent.mkdir(parents=True)
@@ -172,7 +169,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         trs = sorted(int(k.split("_t")[1]) for k in CERES_N_ADMITTED if k.startswith(e))
         (maize / f"{e}.MZX").write_text(filex_text(e, trs))
         for t in trs:
-            for p in [*missing_tables(e, t, data), *missing_n_tables(e, t, data)]:
+            for p in missing_tables(e, t, data):
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(b"")
     for e in wf.OUT_OF_SCOPE:
@@ -221,14 +218,12 @@ def test_the_admitted_set() -> None:
     assert not {k for k in CERES_N_ADMITTED if k.split("_t")[0] in wf.OUT_OF_SCOPE}
     # 13 refused and 7 warned with nitrogen off
     assert sum(abs(NITROGEN_STRESS[k]) > NITROGEN_STRESS_MAX for k in N_LIMITED) == 13
-    for needle in ("replay", "5.1e-3", "SIAZ9501 t03", "not longer than the published"):
-        assert needle in CERES_N_WARNING
     assert set(CERES_N_NOTES) == {
         "nitrogen: ceres",
-        "inputs: tables",
-        "soilprop: replay (published cultivar)",
-        "season: not longer than the published run (later maturity censored)",
+        "inputs: native",
+        "soilprop: computed (SOILDYN in the day)",
     }
+    assert (wf.CERES_N_INPUTS, wf.CERES_N_SOILPROP) == ("native", "computed")
 
 
 def test_the_gradient_methods() -> None:
@@ -256,9 +251,9 @@ def test_resolve_inputs(tmp_path: Path) -> None:
     assert _resolve_inputs("auto", keys, tmp_path) == "tables"
     assert _resolve_inputs("native", keys, tmp_path) == "native"
     assert _resolve_inputs("tables", [], tmp_path) == "tables"
-    assert _resolve_inputs_n("auto") == _resolve_inputs_n("tables") == "tables"
-    with pytest.raises(ScopeError, match=r"SOILDYN.*1193-1416.*inputs='tables'"):
-        _resolve_inputs_n("native")
+    assert _resolve_inputs_n("auto") == _resolve_inputs_n("native") == "native"
+    with pytest.raises(ScopeError, match=r"inputs='tables' with nitrogen='ceres'.*SOILDYN.*inputs='native'"):
+        _resolve_inputs_n("tables")
     with pytest.raises(ValueError, match="inputs"):
         _resolve_inputs_n("dumps")
 
@@ -279,7 +274,7 @@ def test_off_refusals_and_warnings(env: dict[str, Any], key: str) -> None:
         with pytest.raises(ObservationError, match="not mapped"):
             _call(env, exp, treatments=[t], targets=STOP)
     msgs = [str(w.message) for w in rec if issubclass(w.category, CalibrationWarning)]
-    assert len(msgs) == 1 and CERES_N_WARNING not in msgs
+    assert len(msgs) == 1
     (m,) = msgs
     assert m.startswith(f"{key}: ") and m.endswith("the calibrated model runs nitrogen off)")
     if key == DATES_ONLY:
@@ -300,13 +295,14 @@ def test_ceres_admits_the_measured_treatments(env: dict[str, Any], key: str) -> 
         with pytest.raises(ObservationError, match="not mapped"):
             _call(env, exp, treatments=[t], targets=STOP, nitrogen="ceres")
     msgs = [str(w.message) for w in rec if issubclass(w.category, CalibrationWarning)]
-    assert msgs == [CERES_N_WARNING], msgs  # one warning, no nitrogen-stress warning
+    assert msgs == [], msgs  # no nitrogen-stress warning, no other
 
 
 @needs_x64
-def test_ceres_runs_to_the_end_on_the_tables(env: dict[str, Any]) -> None:
+def test_ceres_runs_to_the_end_without_tables(env: dict[str, Any]) -> None:
     kw = {"treatments": [4], "holdout": [6], "starts": 1, "budget": 60, "nitrogen": "ceres"}
-    for inputs in ("tables", "auto"):
+    shutil.rmtree(env["data"])  # no table at all: nitrogen on reads none
+    for inputs in ("native", "auto"):
         env["built"].clear()
         with warnings.catch_warnings(record=True) as rec:
             warnings.simplefilter("always")
@@ -314,21 +310,12 @@ def test_ceres_runs_to_the_end_on_the_tables(env: dict[str, Any]) -> None:
 
             res = calibrate("UFGA8201", data_dir=env["data"], engine=env["eng"], inputs=inputs, **kw)
         assert env["built"] == ["UFGA8201_t04", "UFGA8201_t06"]
-        assert res.inputs == "tables" and res.context is not None and res.context["nitrogen"] == "ceres"
-        assert [m for m in res.warnings if m == CERES_N_WARNING] == [CERES_N_WARNING]
-        assert [str(w.message) for w in rec].count(CERES_N_WARNING) == 1
+        assert res.inputs == "native" and res.context is not None and res.context["nitrogen"] == "ceres"
+        msgs = [str(w.message) for w in rec if issubclass(w.category, CalibrationWarning)]
+        assert not [m for m in msgs if "nitrogen" in m or "soil" in m], msgs  # none of nitrogen on
+        assert msgs == res.warnings
         assert all(n in res.notes for n in CERES_N_NOTES)
         assert "nitrogen on" in str(res)
-        with pytest.raises(ScopeError, match=r"check_dssat.*5\.1e-3"):
-            res.check_dssat()
-    # without the nitrogen-off tables "auto" is still the tables (the nitrogen-on ones are what is read)
-    shutil.rmtree(env["data"] / "validation")
-    assert missing_tables("UFGA8201", 4, env["data"])
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        from agrijax.calib import calibrate
-
-        assert calibrate("UFGA8201", data_dir=env["data"], engine=env["eng"], **kw).inputs == "tables"
 
 
 @needs_x64
@@ -337,19 +324,12 @@ def test_ceres_refusals(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) ->
     for e in wf.OUT_OF_SCOPE:
         with pytest.raises(ScopeError, match=f"{e} is outside the supported scope"):
             _call(env, e, treatments=[1], **kw)
-    with pytest.raises(ScopeError, match=r"inputs='native'.*SOILDYN"):
-        _call(env, "UFGA8201", treatments=[4], inputs="native", **kw)
+    with pytest.raises(ScopeError, match=r"inputs='tables'.*SOILDYN"):
+        _call(env, "UFGA8201", treatments=[4], inputs="tables", **kw)
     with pytest.raises(ScopeError, match="takes gradients"):
         _call(env, "UFGA8201", treatments=[4], method="adam", **kw)
-    with pytest.raises(ScopeError, match=r"dssat_check=True.*SIAZ9501 t03"):
-        _call(env, "UFGA8201", treatments=[4], dssat_check=True, **kw)
     with pytest.raises(ValueError, match="nitrogen"):
         _call(env, "UFGA8201", treatments=[4], targets=STOP, nitrogen="on")
-    # the nitrogen-on tables: the missing file named
-    gone = missing_n_tables("UFGA8201", 4, Path("/nonexistent"))[-1].name
-    (env["data"] / "n" / "dumps" / "tables" / "ceres_n486" / gone).unlink()
-    with pytest.raises(ScopeError, match=gone):
-        _call(env, "UFGA8201", treatments=[4], **kw)
     # the admitted set with one treatment taken out: that treatment is refused by name
     monkeypatch.setattr(wf, "CERES_N_ADMITTED", CERES_N_ADMITTED - {"BRPI0202_t01"})
     with pytest.raises(ScopeError, match="BRPI0202_t01 is outside the treatments measured"):
@@ -385,7 +365,7 @@ def test_order_on_a_file_outside_the_measured_set(
     # no example of that name: check (4) is skipped, the treatment refused as outside the measured set
     ex.unlink()
     with pytest.raises(ScopeError, match="NCAL9001_t01 is outside the treatments measured") as ei:
-        _call(env, _own(tmp_path), inputs="tables", **kw)
+        _call(env, _own(tmp_path), inputs="native", **kw)
     assert "no maize experiment file" not in str(ei.value)
 
 
@@ -402,10 +382,6 @@ def test_check_5_the_measured_file(env: dict[str, Any], tmp_path: Path, monkeypa
     kw = {"treatments": [1], "targets": STOP, "nitrogen": "ceres"}
     ex = env["maize"] / NCAL.name
     shutil.copy2(NCAL, ex)
-    for t in (1, 2):
-        for p in missing_n_tables("NCAL9001", t, env["data"]):
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(b"")
     # the same file by path (and with CRLF line endings): passes (5), stops at the targets
     same = tmp_path / "copy" / NCAL.name
     same.parent.mkdir()
@@ -447,10 +423,6 @@ def test_check_5_against_the_engine_not_the_data_root(
     monkeypatch.setattr(wf, "CERES_N_ADMITTED", frozenset({"NCAL9001_t01", "NCAL9001_t02"}))
     kw = {"treatments": [1], "targets": STOP, "nitrogen": "ceres"}
     shutil.copy2(NCAL, env["maize"] / NCAL.name)
-    for t in (1, 2):
-        for p in missing_n_tables("NCAL9001", t, env["data"]):
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(b"")
     other = tmp_path / "other"
     shutil.copytree(env["eng"] / "source", other / "source")
     (other / "example_data" / "Maize").mkdir(parents=True)
@@ -479,6 +451,6 @@ def test_check_5_against_the_engine_not_the_data_root(
     # nitrogen='ceres' without dscsm048: refused naming it, even on the native inputs
     (env["eng"] / "source" / "build486" / "bin" / "dscsm048").unlink()
     monkeypatch.setattr("agrijax.port.run_fortran.DSSAT_ENGINE", tmp_path / "none")
-    for inputs in ("tables", "native"):
+    for inputs in ("auto", "native"):
         with pytest.raises(FileNotFoundError, match="dscsm048 not found"):
             _call(env, "NCAL9001", data=other, inputs=inputs, **kw)

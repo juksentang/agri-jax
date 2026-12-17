@@ -1,17 +1,21 @@
-"""``calibrate(nitrogen="ceres")`` end to end on synthetic targets (``dscsm048`` of ``AGRI_JAX_DSSAT``, the
-nitrogen-on tables of the data directory; slow).
+"""``calibrate(nitrogen="ceres")`` end to end on synthetic targets and against ``dscsm048`` (of
+``AGRI_JAX_DSSAT``; the public files only, the soil properties computed in the day, no table of an
+instrumented build; slow).
 
 Two treatments refused with nitrogen off for their nitrogen stress: IBWA8301 t01 (cultivar IB0063; one
 calibration on the treatment alone) and UFGA8201 t01 (IB0035; with UFGA8201 :data:`HOLDOUT` held out,
-calibrated with ``inputs="tables"`` and again with ``inputs="auto"`` in the same process).
+calibrated with ``inputs="native"`` and again with ``inputs="auto"`` in the same process). Every call
+runs with ``dssat_check=True``: ``dscsm048`` with ``NITRO = Y`` and the written row against the
+calibrated prediction (``HWAM`` within :data:`agrijax.calib.workflow.DSSAT_YIELD_RTOL`, ``ADAT`` and
+``MDAT`` equal, the new row read).
 
 * **Truth.** The season-shortening cultivar of the nitrogen day's harness
   (``day_dssat486_n_harness.perturbed_cultivar`` on the published row and
   :data:`agrijax.calib.ceres.CERES_SPECS`: P1, P2, P5, PHINT down and G2, G3 up by 5 %, at the decimals
-  DSSAT reads, inside the bounds): the real days are the published run's, so a truth that lengthens the
-  season would be censored; it is asserted uncensored on every treatment.
+  DSSAT reads, inside the bounds); it is asserted uncensored on every treatment.
 * **Targets.** The inputs of each treatment through ``_reference_inputs_n`` (``dscsm048`` with
-  ``NITRO = Y`` at the published cultivar and the builder on its run directory) and one
+  ``NITRO = Y`` at the published cultivar, the builder on its run directory and the public files, the
+  soil computed in the day) and one
   :class:`~agrijax.calib.dssat_day_n.NDaySimulator` per treatment at the truth give ``ADAT``, ``MDAT``,
   ``HWAM``, ``CWAM``, ``H#AM`` and ``LAID`` on days 20, 40, 60, 80 after planting (the default targets),
   written as ``<EXP>.MZA`` / ``<EXP>.MZT`` beside a byte copy of the engine's example FileX in a
@@ -22,7 +26,7 @@ calibrated with ``inputs="tables"`` and again with ``inputs="auto"`` in the same
   :data:`YIELD_REL` of the truth's and its ``ADAT``, ``MDAT`` the truth's; the notes of the call. On
   UFGA8201: the held-out objective improves, the predictions of both treatments equal single-run
   simulators at the written coefficients, the written row is in the ``.CUL`` file and reads back as the
-  result's coefficients; the ``inputs="auto"`` call gives the same result.
+  result's coefficients; the ``inputs="auto"`` call gives the same result; the DSSAT check agrees.
 
 Each call prints its wall time and seconds per evaluation; a miss prints the per-start table.
 """
@@ -32,6 +36,7 @@ from __future__ import annotations
 import os
 import shutil
 import time
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -56,14 +61,11 @@ from agrijax.calib.fit import (
 )
 from agrijax.io.dssat.genotype import read_cul
 from agrijax.io.dssat.observed import read_observed
-from agrijax.sites.ceres_n_free_run import missing_n_tables
 from agrijax.sites.dssat_free_run import treatment_key
 
 pytestmark = [
     pytest.mark.slow,
-    pytest.mark.allow_skip(
-        reason="needs dscsm048 v4.8.6.0 (AGRI_JAX_DSSAT) and the nitrogen-on tables of $AGRI_JAX_DATA/n"
-    ),
+    pytest.mark.allow_skip(reason="needs dscsm048 v4.8.6.0 (AGRI_JAX_DSSAT)"),
     pytest.mark.skipif(not jax.config.jax_enable_x64, reason="the calibration runs in float64"),
 ]
 
@@ -72,7 +74,7 @@ pytestmark = [
 #: n/ref_n_on_trt: 129 days each, planting 1982057 to maturity 1982185)
 HOLDOUT = 4
 #: the calls: experiment, calibrated treatment, held-out treatment (None: none), the inputs spellings
-CASES = {"IBWA8301": (1, None, ("tables",)), "UFGA8201": (1, HOLDOUT, ("tables", "auto"))}
+CASES = {"IBWA8301": (1, None, ("native",)), "UFGA8201": (1, HOLDOUT, ("native", "auto"))}
 #: the LAI targets: days after planting
 LAI_DAYS = (20, 40, 60, 80)
 #: the search (the starts and budget of the twin test of tests/unit/test_calib_workflow.py)
@@ -94,15 +96,6 @@ TARGETS = ("ADAT", "MDAT", "HWAM", "CWAM", "H#AM", "LAID")
 def ready(data_dir: Path) -> Path:
     if not h.DSCSM.is_file():
         pytest.skip(f"dscsm048 not found at {h.DSCSM}")
-    miss = [
-        str(p)
-        for e, (t, ho, _) in CASES.items()
-        for k in (t, ho)
-        if k
-        for p in missing_n_tables(e, k, data_dir)
-    ]
-    if miss:
-        pytest.skip(f"nitrogen-on tables missing: {miss[:3]}")
     return data_dir
 
 
@@ -205,18 +198,19 @@ def _calibrate(exp: str, setup: dict[str, Any], data_dir: Path, trno: int, holdo
     from agrijax.calib import calibrate
 
     kw: dict[str, Any] = {"treatments": [trno], "nitrogen": "ceres", "inputs": inputs, "method": "cma",
-                          "starts": STARTS, "budget": BUDGET, "seed": SEED}  # fmt: skip
+                          "starts": STARTS, "budget": BUDGET, "seed": SEED, "dssat_check": True}  # fmt: skip
     if holdout is not None:
         kw.update(holdout=[holdout], write_cul=cul)
     t0 = time.perf_counter()
-    with pytest.warns(CalibrationWarning) as rec:
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
         res = calibrate(setup["filex"], data_dir=data_dir, engine=h.DSSAT_ENGINE, **kw)
     wall = time.perf_counter() - t0
     n_eval = int(res.calls.get("candidates", 0)) or STARTS * BUDGET
     print(f"{exp} t{trno:02d} inputs={inputs}: wall {wall:.1f} s, {res.calls}, "
           f"{wall / max(n_eval, 1):.4f} s per evaluation")  # fmt: skip
-    assert wf.CERES_N_WARNING in [str(w.message) for w in rec]
-    assert wf.CERES_N_WARNING in res.warnings
+    print("warnings:", [str(w.message) for w in rec if issubclass(w.category, CalibrationWarning)])
+    print("dssat check:", res.dssat_check)
     return res, wall
 
 
@@ -261,8 +255,11 @@ def test_calibrate_nitrogen(exp: str, ready: Path, tmp_path: Path) -> None:
         for n in wf.CERES_N_NOTES:
             if n not in res.notes:
                 miss.append(f"note {n!r} missing")
-        if res.inputs != "tables":
+        if res.inputs != "native":
             miss.append(f"inputs {res.inputs}")
+        chk = res.dssat_check
+        if chk is None or not chk["agree"]:
+            miss.append(f"dssat check {chk}")
         if holdout is not None:
             hk = treatment_key(exp, holdout)
             ho = res.holdout
@@ -290,7 +287,7 @@ def test_calibrate_nitrogen(exp: str, ready: Path, tmp_path: Path) -> None:
         print(res)
         assert not miss, miss
     if "auto" in results:
-        a, t = results["auto"], results["tables"]
+        a, t = results["auto"], results["native"]
         assert a.params == t.params and a.loss["written"] == t.loss["written"]
         assert a.holdout is not None and t.holdout is not None
         assert a.holdout["loss_written"] == t.holdout["loss_written"] and a.cul_line == t.cul_line

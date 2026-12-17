@@ -17,13 +17,13 @@ DSSAT-CSM. ``"float32"`` is an opt-in for forward runs (a season, a batch of sce
 samples) where speed and memory matter more than the last digits. What was measured, float32
 against float64 on the same inputs, both on the CPU
 (``tests/integration/test_facade_float32_examples.py``, which prints these figures; a CPU node,
-JAX 0.10.2, 2026-10-30):
+JAX 0.10.2, 2026-10-30, the example treatments re-measured in 2026-12 after the pest-damage refusal):
 
-* every DSSAT maize example treatment the facade runs (57 treatments of the ``example_data/Maize``
-  experiments; the 19 others need a DSSAT process Agri-JAX does not implement and are refused): grain
-  yield at the end of the season, relative difference median 2.7e-7, 56 of the 57 within 1e-3, the
-  largest 1.5e-2 in one treatment (BRPI0202 t04; tops weight there 7.0e-3, median 5.2e-7);
-  silking and maturity dates unchanged in all 57;
+* every DSSAT maize example treatment the facade runs (45 treatments of the ``example_data/Maize``
+  experiments; of the 31 others, 19 need a DSSAT process Agri-JAX does not implement and 12 have
+  observed pest damage, which Agri-JAX does not simulate; both are refused): grain yield at the end of
+  the season, relative difference median 3.8e-7, 44 of the 45 within 1e-3, the largest 1.5e-2 in one
+  treatment (BRPI0202 t04; tops weight there 7.0e-3); silking and maturity dates unchanged in all 45;
 * UFGA8201 treatment 4 on its ten weather years 1978-1987 x 100 cultivar samples with P1, P5, G2, G3
   and PHINT drawn within +-10 % of the published values (1000 seasons): yield median 2.0e-7, 99th
   percentile 5.8e-6, largest 8.1e-6; stage dates unchanged in all 2000;

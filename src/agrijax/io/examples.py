@@ -4,13 +4,13 @@ Agri-JAX translates the DSSAT-CSM v4.8.6.0 maize model from its source code (BSD
 DSSAT's own experiment files; it needs no DSSAT program to run. Two kinds of files come from DSSAT
 (BSD-3-Clause, (c) the DSSAT Foundation), none distributed with Agri-JAX:
 
-* **DSSAT's data** (:func:`fetch_dssat_data`): the example experiment UFGA8201 (Gainesville,
-  Florida, 1982: FileX, observed A / T files), the Gainesville weather of 1978-1987 and
-  ``SOIL.SOL`` from ``DSSAT/dssat-csm-data`` at a fixed commit (:data:`EXAMPLE_FILES`), and the maize
-  genotype files (``MZCER048.CUL`` / ``.ECO`` / ``.SPE``) and standard data (``CO2048.WDA``,
-  ``RESCH048.SDA``) of ``DSSAT/dssat-csm-os`` v4.8.6.0 (:data:`DATA_FILES`, taken from the release's
-  source archive: the files as a checkout of the tag holds them). Every file is checked against its
-  SHA-256. Layout: ``<root>/example_data/{Maize,Soil,Weather}``, ``<root>/Data/{Genotype,StandardData}``.
+* **DSSAT's data** (:func:`fetch_dssat_data`): the example experiment UFGA8201 (Gainesville, Florida, 1982:
+  FileX, observed A / T files), the Gainesville weather of 1978-1987 and ``SOIL.SOL`` from
+  ``DSSAT/dssat-csm-data`` at a fixed commit (:data:`EXAMPLE_FILES`), and the maize genotype files
+  (``MZCER048.CUL`` / ``.ECO`` / ``.SPE``) and standard data (``CO2048.WDA``, ``FERCH048.SDA``,
+  ``RESCH048.SDA``) of ``DSSAT/dssat-csm-os`` v4.8.6.0 (:data:`DATA_FILES`, taken from the release's source
+  archive: the files as a checkout of the tag holds them). Every file is checked against its SHA-256. Layout:
+  ``<root>/example_data/{Maize,Soil,Weather}``, ``<root>/Data/{Genotype,StandardData}``.
 * **The reference program** ``dscsm048`` (:func:`install_reference`), only to compare with: the
   prebuilt build of DSSAT-CSM v4.8.6.0 that Agri-JAX is validated against (:data:`REFERENCE_BUNDLE`,
   a GitHub release asset of Agri-JAX: the statically linked binary, DSSAT's ``Data`` directory, its
@@ -115,13 +115,14 @@ EXAMPLE_FILES: dict[str, str] = {
     "Weather/UFGA8601.WTH": "c86f47ea3ba1edcf6a78a4ace656ddb013dfc522ae3550e9b15d589b28f1582d",
     "Weather/UFGA8701.WTH": "87a4d8cfc002051fbd08057ef7416c8407aa1d31925006f6a195a021221b73ed",
 }
-#: DSSAT data files the maize day reads (path in ``dssat-csm-os`` -> SHA-256 of the file in the
-#: v4.8.6.0 archive, CRLF line ends as a checkout holds them)
+#: DSSAT data files the maize day reads, with nitrogen on too (path in ``dssat-csm-os`` -> SHA-256 of
+#: the file in the v4.8.6.0 archive, CRLF line ends as a checkout holds them)
 DATA_FILES: dict[str, str] = {
     "Data/Genotype/MZCER048.CUL": "3ce6005d07bbf09c2e08f67bb021957ebb16c81d73226b5ed307420f0a59ecae",
     "Data/Genotype/MZCER048.ECO": "d0144abddf9931e7e83421c6b3302fc52f60aaecd4cbfc9488dd823903a38beb",
     "Data/Genotype/MZCER048.SPE": "a70464cf21829afd4af5f04a0ee7eaa1a716f6f701a050dfdaf5c1f860321dae",
     "Data/StandardData/CO2048.WDA": "00f8de515a580fe67b2a28343bd5e8542be9a7bd3b44ffe7b133f8e19713a6b4",
+    "Data/StandardData/FERCH048.SDA": "65acca3539b6895c342a13d4e29f3618ce478a15a6147c01a0a1d2c73c05ae3a",
     "Data/StandardData/RESCH048.SDA": "d11a563e3df4c67ec21fa0ac6c2109f4c93dc2a53c6e57a595aa53669b9a1ccf",
 }
 #: the prebuilt reference program: ``dscsm048`` of DSSAT-CSM v4.8.6.0 (build486, the binary of the
