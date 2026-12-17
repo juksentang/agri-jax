@@ -452,8 +452,8 @@ def stemp_initial(
         (
             "without a soil forcing the daily soil (DS, DLAYR, BD, LL, DUL) is the static soil of "
             "SoilTempParams; the reference reads the day's SOILPROP, which SOILDYN changes",
-            "SOILDYN RATE is not ported: a replay passes the day's soil (SoilTempWeather.soil), the native "
-            "free run keeps the static soil",
+            "the nitrogen day passes the day's soil (SoilTempWeather.soil: the SOILPROP computed in the "
+            "day, or a replay); a run without it keeps the static soil",
             "SoilTempWeather",
         ),
         (

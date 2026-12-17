@@ -45,10 +45,12 @@ plant nitrogen, from the same public files; the season of :meth:`Experiment.run`
 nitrogen series (:data:`~agrijax.facade_nitrogen.DAILY_N`) and end values
 (:data:`~agrijax.facade_nitrogen.SUMMARY_N`); a batch (:meth:`Scenarios.run`,
 :meth:`Experiment.run_batch`) returns the yield and the dates only, with or without nitrogen.
-Its soil properties stay at the soil file's values (DSSAT moves them with the soil organic matter):
-each such run warns with the measured spread against DSSAT (:class:`~agrijax.facade_nitrogen.
-NitrogenSoilWarning`; two of DSSAT's 43 maize example treatments differ by more than 2 % in yield).
-Details and what is refused: :mod:`agrijax.facade_nitrogen`.
+Its soil properties (bulk density, layer thickness, water limits, ``KG2PPM``) move every day with the
+soil organic matter as DSSAT's ``SOILDYN`` moves them (``soil="computed"``, the default);
+``soil="static"`` holds them at the soil file's values, a labelled deviation that warns with its
+measured spread. A season outside the measured treatments warns too
+(:class:`~agrijax.facade_nitrogen.NitrogenSoilWarning`). Details, the measurement and what is refused:
+:mod:`agrijax.facade_nitrogen`.
 """
 
 from __future__ import annotations
@@ -366,7 +368,7 @@ class BatchResult:
     ``"failed"``, ``"harvested"`` or ``"censored"`` as :attr:`Season.end`; ``MDAT`` is NaN when the
     crop has not ended by the harvest day / the last day of real weather) and :attr:`timing`
     (``compile_s``: compiling the batched program, 0 when it was compiled before; ``run_s``: running
-    it, results on the host; ``seasons``; ``devices``)."""
+    it, results on the host; ``seasons``; ``devices``; ``precision``; ``mesev``; ``nitrogen``)."""
 
     table: Any
     timing: dict[str, Any]
@@ -585,6 +587,7 @@ class Scenarios:
             "devices": f"{sim.ndev} x {sim.devs[0].device_kind}",
             "precision": active().precision,
             "mesev": str(getattr(self.runs[0], "mesev", "")),  # the soil evaporation (a swap shows here)
+            "nitrogen": self.nitrogen,
         }
         return BatchResult(pd.DataFrame(rows), timing, self.treatment, crop)
 
@@ -938,9 +941,10 @@ class Experiment:
         season. ``soil_evaporation`` swaps the soil evaporation (one of :func:`alternatives`; default
         the experiment's own): the inputs are built for the swapped model, whose season ends at its own
         maturity. ``nitrogen="ceres"``: the inputs of the day with nitrogen on
-        (:class:`~agrijax.sites.ceres_n_free_run.CeresNFreeRun`, on the soil file's static soil
-        properties; :mod:`agrijax.facade_nitrogen`), with a
-        :class:`~agrijax.facade_nitrogen.NitrogenSoilWarning` once per treatment."""
+        (:class:`~agrijax.sites.ceres_n_free_run.CeresNFreeRun`) on the soil properties ``soil``
+        (``"computed"``, the default, or ``"static"``; :mod:`agrijax.facade_nitrogen`), with a
+        :class:`~agrijax.facade_nitrogen.NitrogenSoilWarning` once per treatment and soil when the run
+        is outside the measurement (a treatment not measured, or the static soil)."""
         trno = self._trno(treatment)
         soil = self._soil(soil)
         if self._nitrogen(nitrogen) != "off":

@@ -36,13 +36,14 @@ entry                                       process                             
 **What is a replay (labelled).** In this form of the day (the first of the nitrogen day) the soil
 mineral nitrogen is a replay of the nitrogen-on reference run (``solutes.forcing_replay``: ``SNO3``,
 ``SNH4`` [kg N ha-1], ``NO3``, ``NH4`` [ppm] and ``KG2PPM`` after the day's ``SoilNi`` INTEGR, forcing
-``soil_n``, :class:`~agrijax.processes.solutes.replay.SoilNReplayForcing`), until the soil nitrogen
-module (``solutes``) replaces it; there is no ``SoilOrg`` and no ``SoilNi`` RATE in it, so the root
-senescence (P18) and the uptake on the soil layers (P22) are written and read by no entry. The
-labelled replays of the maize day stay (residue record, ``SOILDYN`` soil properties in the soil
+``soil_n``, :class:`~agrijax.processes.solutes.replay.SoilNReplayForcing`), a cross-check of the
+instrumented reference; the computed form (``soil_n="computed"``) runs the soil nitrogen and organic
+matter modules (``solutes``, ``soil_om``) instead. There is no ``SoilOrg`` and no ``SoilNi`` RATE in it,
+so the root senescence (P18) and the uptake on the soil layers (P22) are written and read by no entry.
+The labelled replays of the maize day stay (residue record, ``SOILDYN`` soil properties in the soil
 forcing, ``TAVG``); with nitrogen on the soil properties of the soil forcing are those of the
-nitrogen-on reference run (``SOILDYN`` changes them with the organic matter that nitrogen drives),
-while the crop reads the static soil, as in the maize day.
+nitrogen-on reference run (``SOILDYN`` changes them with the organic matter that nitrogen drives), while
+the crop reads the static soil, as in the maize day.
 
 **The soil properties computed** (``soilprop="computed"``, with ``soil_n="computed"`` only; the
 default ``soilprop="series"`` keeps the slot's series, replayed or static, unchanged): ``SOILDYN``

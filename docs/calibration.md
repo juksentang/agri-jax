@@ -52,7 +52,7 @@ GHWA0401 (a nitrogen × phosphorus trial) and GAGR0201 (growth chamber, its seas
 
 `calibrate(..., nitrogen="ceres")` calibrates on the DSSAT-CSM v4.8.6.0 day with nitrogen on: the CERES soil organic matter and inorganic nitrogen, the soil temperature, the soil properties moved every day with the soil organic matter as DSSAT's `SOILDYN` does, and the plant nitrogen of CERES-Maize. The treatments refused above for their nitrogen effect are then in scope:
 
-- The scope is the 43 measured treatments of `agrijax.calib.workflow.CERES_N_ADMITTED` (BRPI0202, FLSC8101, IBWA8301, IUAF9901, SIAZ9501, SIAZ9601, UFGA8201), from the engine's own example files; a file whose content differs, or another soil evaporation, is refused with the reason.
+- The scope is the 43 measured treatments of `agrijax.calib.workflow.CERES_N_ADMITTED` (BRPI0202, FLSC8101, IBWA8301, IUAF9901, SIAZ9501, SIAZ9601, UFGA8201), from the engine's own example files. IUAF9902 t01 and IUAF9903 t01, which `exp.run(..., nitrogen="ceres")` also runs, are not in it: they were admitted after the calibration path was measured (their pest switch `ISWDIS = Y` was refused then, and no pest damage is observed in them), and the calibration path has not been measured on them; a file whose content differs, or another soil evaporation, is refused with the reason.
 - The inputs are built from DSSAT's public files on the days of a `dscsm048` run with `NITRO = Y` at the published cultivar, plus up to 60 days of real weather after it (no table of an instrumented build is read; `inputs="tables"` is refused).
 - Derivative-free methods only (`method="cma"` or `"staged"`): the gradients of the nitrogen day are not validated.
 - `dssat_check=True` (or `res.check_dssat()`) runs `dscsm048` with `NITRO = Y` and the written row.
@@ -62,7 +62,7 @@ res = aj.calibrate("UFGA8201", treatments=[1], holdout=[4], nitrogen="ceres",
                    write_cul="out/", dssat_check=True)
 ```
 
-On synthetic targets at a perturbed cultivar (`tests/integration/test_calibrate_nitrogen.py`), the written rows run in `dscsm048` agreed with the calibrated prediction within 7.2e-5 in yield, with the dates equal.
+On synthetic targets at a perturbed cultivar (`tests/integration/test_calibrate_nitrogen.py`), the written rows run in `dscsm048` agree with the calibrated prediction: the DSSAT check finds the dates equal and the yield within its tolerance (`agrijax.calib.workflow.DSSAT_YIELD_RTOL`, 0.1 %).
 
 Each call calibrates one cultivar. If the treatments use several cultivars, pick one with `cultivar=`. With `treatments=None`, every supported treatment of that cultivar is used, except the held-out ones. Several experiments of one cultivar can be combined:
 

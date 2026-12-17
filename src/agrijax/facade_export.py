@@ -169,12 +169,19 @@ NOT_DSSAT_OUT = (
 )
 
 
-def _agrijax_source(crop: CropModel) -> str:
-    """The ``SOURCE`` text of an Agri-JAX run of ``crop``."""
+#: how the ``SOURCE`` text names the nitrogen of a run (:attr:`agrijax.dssat.Season.nitrogen`)
+_NITROGEN_TEXT = {
+    "off": "nitrogen off",
+    "ceres": "nitrogen on (CERES soil nitrogen and organic matter, SOILDYN soil properties, plant nitrogen)",
+}
+
+
+def _agrijax_source(crop: CropModel, nitrogen: str = "off") -> str:
+    """The ``SOURCE`` text of an Agri-JAX run of ``crop`` with nitrogen ``nitrogen``."""
     return (
         "Agri-JAX, translated from the DSSAT-CSM v4.8.6 source code (BSD-3; notice retained) into pure JAX "
         "process functions, and validated against DSSAT-CSM outputs; the DSSAT-CSM v4.8.6 "
-        f"{crop.name.lower()} model ({crop.implementation}), nitrogen off"
+        f"{crop.name.lower()} model ({crop.implementation}), {_NITROGEN_TEXT.get(nitrogen, nitrogen)}"
     )
 
 
@@ -226,6 +233,8 @@ class _Run:
     hdat: int | None = None
     #: the crop record of the run (crop code, model and name of the run header)
     crop: CropModel = MAIZE
+    #: the nitrogen of the run (``"off"`` / ``"ceres"``; a DSSAT reference: the run's own)
+    nitrogen: str = "off"
 
 
 def _identity(key: str, inputs: Any) -> tuple[str, int | None]:
@@ -321,6 +330,7 @@ def _run(obj: Season | Reference, full: bool) -> _Run:
         edat,
         hdat,
         getattr(obj, "crop", MAIZE),
+        str(getattr(obj, "nitrogen", "off") or "off"),
     )
 
 
@@ -643,8 +653,8 @@ def _source_line(runs: Sequence[_Run]) -> str:
     src = {r.source for r in runs}
     parts = []
     if "Agri-JAX" in src:
-        crops = dict.fromkeys(r.crop for r in runs if r.source == "Agri-JAX")
-        parts += [f"SOURCE Agri-JAX: {_agrijax_source(c)}" for c in crops]
+        kinds = dict.fromkeys((r.crop, r.nitrogen) for r in runs if r.source == "Agri-JAX")
+        parts += [f"SOURCE Agri-JAX: {_agrijax_source(c, n)}" for c, n in kinds]
     if "DSSAT" in src:
         parts.append(f"SOURCE DSSAT: {_DSSAT_SOURCE}")
     return "; ".join(parts)
@@ -746,8 +756,13 @@ def write_summary_csv(obj: Any, path: str | os.PathLike[str], *, na_rep: str = "
             + f"); {', '.join(fields)}: Agri-JAX scenario and cultivar fields ({crop.cultivar[0]} ... "
             f"{crop.cultivar[-1]} are the names of {crop.cul}), not Summary.OUT columns."
         )
-        head = _header("end-of-season values of a batch", _agrijax_source(crop), text, na_rep)
         timing = getattr(obj, "timing", None) or {}
+        head = _header(
+            "end-of-season values of a batch",
+            _agrijax_source(crop, str(timing.get("nitrogen", "off"))),
+            text,
+            na_rep,
+        )
         how = [f"{k} {timing[k]}" for k in ("precision", "mesev", "devices") if timing.get(k)]
         if how:
             head.insert(3, "runs: " + ", ".join(how))

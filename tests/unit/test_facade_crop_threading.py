@@ -317,3 +317,16 @@ def test_the_weather_hook_reaches_the_hourly_weather_of_a_p16_day():
     # the maize hook: the hourly entry is not recomputed
     m = fw._hook(f, t, jnp.asarray([0]), zero.at[0, t, 1].set(1.0), wts)
     assert m["hourly"] is f["hourly"] and float(m["spam"]["weather"].tmax[0]) == 30.0
+
+
+def test_source_line_names_the_nitrogen_of_each_run():
+    def run(nitrogen):
+        return fx._Run("Agri-JAX", "UFGA8201_t04", "UFGA8201", 4, None, {}, {}, None, nitrogen=nitrogen)
+
+    off = fx._source_line([run("off")])
+    on = fx._source_line([run("ceres")])
+    assert off == f"SOURCE Agri-JAX: {OLD_AGRIJAX_SOURCE}"
+    assert "nitrogen off" not in on and "nitrogen on (CERES soil nitrogen" in on
+    assert "translated from the DSSAT-CSM v4.8.6 source code" in on
+    both = fx._source_line([run("off"), run("ceres")])
+    assert both.count("SOURCE Agri-JAX") == 2 and "nitrogen off" in both and "nitrogen on" in both

@@ -94,7 +94,7 @@ requires-dist = [
     { name = "beartype", marker = "extra == 'dev'" },
     { name = "blackjax", marker = "extra == 'calib'" },
     { name = "chex", marker = "extra == 'dev'" },
-    { name = "equinox", specifier = ">=0.13" },
+    { name = "equinox", specifier = ">=0.13.1" },
     { name = "fparser", marker = "extra == 'port'", specifier = ">=0.2.5" },
     { name = "hypothesis", marker = "extra == 'dev'" },
     { name = "jax", specifier = ">=0.8,<0.12" },

@@ -10,12 +10,12 @@ not wired into :func:`agrijax.calib.workflow.calibrate`: a caller opts in by bui
 Bounds: ``MZCER048.SPE`` has no ``MINIMA`` / ``MAXIMA`` rows for its nitrogen parameters, so the
 bounds are a harness choice: :data:`SPAN` times the DSSAT-CSM v4.8.6.0 value either way (the values
 of :data:`~agrijax.processes.crop.ceres_maize.n_coefficients.DSSAT_N_COEFFICIENTS`, ``MZCER048.SPE:37-42``).
-The soil nitrogen coefficients (``DMINR``, the nitrification and denitrification rates) join the
-space with the computed soil nitrogen of the day.
+The soil nitrogen coefficients (``DMINR``, the nitrification and denitrification rates) are not in
+this space.
 
 **Gradient or derivative-free.** :data:`N_DERIVATIVE_FREE` names the coefficients calibrated
-derivative-free by default; it is empty until the gradient-trust report of the nitrogen day
-has run: every (coefficient, treatment) pair then goes through the trust report
+derivative-free by default; it is empty because no gradient-trust report of the nitrogen day has
+been measured: a caller sends every (coefficient, treatment) pair through the trust report
 (:func:`n_gradient_plan`), which falls back to central secants where it finds jumps or
 zero-derivative stretches (the ``NFAC`` clamp of ``MZ_NFACTO`` gives such stretches on the days the
 tops are above their critical concentration).

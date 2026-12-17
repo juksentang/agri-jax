@@ -116,7 +116,7 @@ HARNESS_SOLUTES = ("sno3", "snh4", "cleach")
 #: the daily nitrogen series against DSSAT's files: one print unit of each column
 DAILY_UNIT = {"nstd": 0.001, "nupc": 0.1, "cnad": 0.1, "gnad": 0.1, "niad": 0.1, "nlcc": 0.1}
 #: the daily gate on the treatments whose yield agrees within :data:`YIELD_REL_TIGHT`, in print units
-#: of :data:`DAILY_UNIT` (measured on the 43: at most 1.5, NSTD and GNAD of SIAZ9501 t08)
+#: of :data:`DAILY_UNIT` (measured on the 45 with the computed soil: at most 1.06, the README's figure)
 DAILY_GATE_UNITS = 2.0
 #: the seasonal gate on those treatments [kg N ha-1]: one print unit of ``Summary.OUT`` (integers;
 #: measured at most 0.5, the rounding of the print)

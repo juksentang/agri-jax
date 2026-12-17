@@ -243,8 +243,10 @@ NITROGEN = ("off", "ceres")
 #: whose dates move with nitrogen on, and the rest of their experiments). Measured with the soil
 #: properties computed in the day (``SOILDYN``, public files only) at the published cultivar: dates equal
 #: and HWAM within :data:`DSSAT_YIELD_RTOL` on all 43 (largest 2.64e-4, SIAZ9601 t09;
-#: ``n_day_free_soildyn_all.json``). A treatment shown to differ is taken out with its name and cause in a
-#: comment here
+#: ``tests/integration/test_day_dssat486_n_soildyn_dssat.py``). IUAF9902 t01 and IUAF9903 t01, which the
+#: facade runs with nitrogen on, are not in it: their pest switch (``ISWDIS = Y``, no damage observed)
+#: was refused when this set was measured. A treatment shown to differ is taken out with its name and
+#: cause in a comment here
 CERES_N_ADMITTED: frozenset[str] = frozenset(
     [f"BRPI0202_t{t:02d}" for t in range(1, 9)]
     + [f"FLSC8101_t{t:02d}" for t in range(1, 3)]

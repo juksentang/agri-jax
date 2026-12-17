@@ -14,13 +14,13 @@ season, harvest at maturity); the readout reads the season's own days, never a p
 a group reads another.
 
 The soil properties are the runs' own (:attr:`~agrijax.sites.ceres_n_free_run.CeresNFreeRun.
-soilprop_form`): the series of the slot (the replayed or the static soil) or ``SOILDYN`` computed in the
-day (``soilprop="computed"``); every run of the simulator has the same form.
+soilprop_form`): ``SOILDYN`` computed in the day (``soilprop="computed"``, the form of the facade and
+of :func:`agrijax.calib.calibrate`) or the series of the slot (the static soil, or the maintainers'
+replay); every run of the simulator has the same form.
 
 The parameter space is the base class's default (the six ``MZCER048.CUL`` coefficients) or any space of
-cultivar coefficients (``"cultivar.<name>"``, e.g. the opt-in nitrogen space of
-:mod:`agrijax.calib.ceres_n` once wired); soil values (:func:`agrijax.calib.soil.soil_space`) are refused:
-the soil writer of the maize day does not know the nitrogen day's soil records.
+cultivar coefficients (``"cultivar.<name>"``); soil values (:func:`agrijax.calib.soil.soil_space`) are
+refused: the soil writer of the maize day does not know the nitrogen day's soil records.
 
 Source: DSSAT-CSM v4.8.6.0 Soil/SOIL.for:127-167, Soil/Inorganic_N/SOILNI.for,
 Soil/CERES_OrganicMatter/SoilOrg.for, Plant/CERES-Maize/MZ_CERES.for:638, 661, 740, BSD-3.

@@ -18,7 +18,7 @@ classifiers = [
 ]
 dependencies = [
   "jax>=0.8,<0.12",
-  "equinox>=0.13",
+  "equinox>=0.13.1",  # 0.13.0 fails on import with jax 0.11 (batching.NotMapped)
   "jaxtyping",
   "numpy",
   "pandas",

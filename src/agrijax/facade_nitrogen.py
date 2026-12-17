@@ -33,10 +33,11 @@ emergence, silking and maturity dates equal. A season outside that set (another 
 weather year or sowing date) warns once with a :class:`NitrogenSoilWarning` that says so and gives these
 figures; a measured treatment's own season does not warn.
 
-``soil="static"`` keeps the soil properties at the soil file's values instead, a labelled deviation
-kept for comparisons (never in a validation figure): on 43 of the 45 (all but IUAF9902 t01 and
-IUAF9903 t01) two yields then differ from DSSAT's by more than 2 %, FLSC8101 t02 (3.1 %) and
-SIAZ9501 t03 (6.5 %, maturity one day early); every such run warns with these figures.
+``soil="static"`` keeps the soil properties at the soil file's values instead, a labelled deviation kept
+for comparisons (never in a validation figure): on 43 of the 45 (IUAF9902 t01 and IUAF9903 t01 were
+admitted after this measurement and have not been run with it) two yields then differ from DSSAT's by
+more than 2 %, FLSC8101 t02 (3.1 %) and SIAZ9501 t03 (6.5 %, maturity one day early); every such run
+warns with these figures.
 
 **Not supported with nitrogen on** (plain errors): float32 (the nitrogen day is validated in float64
 only), the soil evaporation swap (validated on each experiment's own ``MESEV``), gradients
@@ -119,10 +120,11 @@ SOILS = ("computed", "static")
 
 #: the measurement of this facade (public files only) against ``dscsm048`` with ``NITRO = Y``, yield at
 #: maturity, by soil (``tests/integration/test_facade_nitrogen.py``, slow tier, which checks these
-#: numbers against its own rows, ``facade_n_all.json``): ``"computed"`` on every built-in maize example
-#: treatment the facade admits with nitrogen on (:data:`MEASURED_RUNS`: 45 of the 76 of DSSAT v4.8.6's
-#: 12 maize files; the 31 others are refused, each with its reason), ``"static"`` on 43 of them (all but
-#: IUAF9902 t01 and IUAF9903 t01)
+#: numbers against the rows it measures): ``"computed"`` on every built-in maize example treatment the
+#: facade admits with nitrogen on (:data:`MEASURED_RUNS`: 45 of the 76 of DSSAT v4.8.6's 12 maize files;
+#: the 31 others are refused, each with its reason), ``"static"`` on 43 of them: IUAF9902 t01 and
+#: IUAF9903 t01 were admitted after the static soil was measured (their pest switch ``ISWDIS = Y``,
+#: without observed damage, was refused then) and the static soil has not been run on them
 MEASURED: dict[str, dict[str, Any]] = {
     "computed": {
         "treatments": 45,
