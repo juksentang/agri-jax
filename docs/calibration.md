@@ -48,6 +48,22 @@ Among the example treatments, those where nitrogen matters are refused, because 
 
 GHWA0401 (a nitrogen × phosphorus trial) and GAGR0201 (growth chamber, its seasons end before silking) are refused as a whole. Anything outside the scope is refused with the reason (`ScopeError`) before anything runs. FLSC8101 t01 is in scope, but its observed maturity falls outside the simulated days (see Targets).
 
+### With nitrogen on: `nitrogen="ceres"`
+
+`calibrate(..., nitrogen="ceres")` calibrates on the DSSAT-CSM v4.8.6.0 day with nitrogen on: the CERES soil organic matter and inorganic nitrogen, the soil temperature, the soil properties moved every day with the soil organic matter as DSSAT's `SOILDYN` does, and the plant nitrogen of CERES-Maize. The treatments refused above for their nitrogen effect are then in scope:
+
+- The scope is the 43 measured treatments of `agrijax.calib.workflow.CERES_N_ADMITTED` (BRPI0202, FLSC8101, IBWA8301, IUAF9901, SIAZ9501, SIAZ9601, UFGA8201), from the engine's own example files; a file whose content differs, or another soil evaporation, is refused with the reason.
+- The inputs are built from DSSAT's public files on the days of a `dscsm048` run with `NITRO = Y` at the published cultivar, plus up to 60 days of real weather after it (no table of an instrumented build is read; `inputs="tables"` is refused).
+- Derivative-free methods only (`method="cma"` or `"staged"`): the gradients of the nitrogen day are not validated.
+- `dssat_check=True` (or `res.check_dssat()`) runs `dscsm048` with `NITRO = Y` and the written row.
+
+```python
+res = aj.calibrate("UFGA8201", treatments=[1], holdout=[4], nitrogen="ceres",
+                   write_cul="out/", dssat_check=True)
+```
+
+On synthetic targets at a perturbed cultivar (`tests/integration/test_calibrate_nitrogen.py`), the written rows run in `dscsm048` agreed with the calibrated prediction within 7.2e-5 in yield, with the dates equal.
+
 Each call calibrates one cultivar. If the treatments use several cultivars, pick one with `cultivar=`. With `treatments=None`, every supported treatment of that cultivar is used, except the held-out ones. Several experiments of one cultivar can be combined:
 
 ```python
