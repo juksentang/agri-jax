@@ -35,6 +35,7 @@ from typing import Any
 
 import pandas as pd
 
+from ._cache import file_cached, read_bytes
 from ._fixed import convert, header_tokens, read_lines, short_float
 
 __all__ = [
@@ -59,7 +60,7 @@ def _num(tok: str) -> Any:
 
 def _raw_lines(path: str | Path) -> tuple[list[str], str]:
     """Lines exactly as in the file (tabs kept) and the line terminator used."""
-    text = Path(path).read_bytes().decode("latin-1")
+    text = read_bytes(path).decode("latin-1")
     nl = "\r\n" if "\r\n" in text else "\n"
     return text.split(nl), nl
 
@@ -253,6 +254,7 @@ def write_eco(df: pd.DataFrame, path: str | Path) -> Path:
     return _write_table(df, path)
 
 
+@file_cached
 def read_cul(path: str | Path) -> pd.DataFrame:
     """Cultivar table indexed by ``VAR#`` (columns ``VRNAME``, [``EXPNO``], ``ECO#``,
     ``P1 P2 P5 G2 G3 PHINT`` [``HTMAX BIOHALF``]); -99 -> NaN."""
@@ -264,6 +266,7 @@ def read_cul(path: str | Path) -> pd.DataFrame:
     return df
 
 
+@file_cached
 def read_eco(path: str | Path) -> pd.DataFrame:
     """Ecotype table indexed by ``ECO#`` (``ECONAME``, ``TBASE TOPT ROPT P20 DJTI GDDE
     DSGFT RUE KCAN`` [+ ``TSEN CDAY`` in 048]); -99 -> NaN."""
@@ -305,6 +308,7 @@ def _float(tok: str) -> float | None:
         return None
 
 
+@file_cached
 def read_spe(path: str | Path) -> SpeciesFile:
     """Read a species file (see :class:`SpeciesFile`).
 

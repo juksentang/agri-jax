@@ -2,6 +2,9 @@
 
 Readers parse every ``@``-headed table by its header positions (not by whitespace), so
 text columns with blanks (``TNAME``, ``TNAM``) and blank columns keep their alignment.
+The readers of input files (``read_filex``, ``read_sol``, ``read_wth``, ``read_cul``, ``read_eco``,
+``read_spe``) parse each file once per process, keyed by its content, and return a copy on every
+call (:mod:`._cache`; ``AGRI_JAX_IO_CACHE=0`` switches it off).
 """
 
 from .filex import read_filex, read_filex_blocks

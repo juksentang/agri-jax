@@ -44,6 +44,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ._cache import file_cached
 from ._fixed import convert, header_tokens, read_lines, split_fixed
 
 __all__ = ["read_filex", "read_filex_blocks"]
@@ -159,6 +160,7 @@ def _sim_controls(blocks: list[Block]) -> dict[int, dict[str, dict[str, Any]]]:
     return res
 
 
+@file_cached
 def read_filex(path: str | Path, *, sequence: bool | None = None) -> dict[str, Any]:
     """Read a FileX into ``{section: content}`` (see module docstring; ``sequence`` as in
     :func:`read_filex_blocks`)."""

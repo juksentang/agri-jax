@@ -12,10 +12,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from agrijax.io.dssat.native_crop import last_weather_day
 from agrijax.io.dssat.native_weather import native_weather
+from agrijax.io.dssat.wth import read_wth
 
 _HEAD = (
     "*WEATHER DATA : SYNTHETIC\n\n"
@@ -56,3 +58,42 @@ def test_last_weather_day_across_the_new_year(tmp_path: Path, year: int) -> None
     _write_year(tmp_path, year + 1, range(1, 60))
     first = tmp_path / f"XXXX{year % 100:02d}01.WTH"
     assert last_weather_day(first, year // 100) == (year + 1) * 1000 + 59
+
+
+def _two_layouts(d: Path) -> Path:
+    """Two annual files whose ``@DATE`` columns sit one character apart, as a writer that fits each
+    year's widths makes them; with the first file's header the minus sign of -14.1 is cut off."""
+    site = _HEAD[: _HEAD.index("@DATE")]
+    (d / "XXXX1901.WTH").write_text(
+        site + "@DATE   SRAD   TMAX   TMIN   RAIN\n"
+        "19364   5.00   8.88  -2.48    0.0\n19365   5.00   2.47  -5.27    0.4\n"
+    )
+    (d / "XXXX2001.WTH").write_text(
+        site + "@DATE   SRAD  TMAX   TMIN   RAIN\n"
+        "20001   5.00  2.79  -2.75    0.0\n20002   5.00  6.84   0.54    0.0\n20003   5.00 -3.10 -14.12    0.0\n"
+        "20004   5.00  6.84   0.54    0.0\n"
+    )
+    return d / "XXXX1901.WTH"
+
+
+def test_the_weather_ends_before_a_record_dssat_stops_on(tmp_path: Path) -> None:
+    """Read with the first file's header, 2020-003 has TMAX < TMIN: the days before it are usable, so a
+    season that ends earlier is not refused; a run that needs the day is."""
+    first = _two_layouts(tmp_path)
+    assert last_weather_day(first, 20) == 2020002
+    days = [2019364, 2019365, 2020001, 2020002]
+    with pytest.warns(UserWarning, match="read with the first weather file's header"):
+        w = native_weather(first, days, co2_option="W")
+    assert [round(float(t), 2) for t in w.tmin] == [-2.48, -5.27, -2.75, 0.54]
+    with (
+        pytest.warns(UserWarning, match="read with the first weather file's header"),
+        pytest.raises(ValueError, match="TMAX < TMIN"),
+    ):
+        native_weather(first, [*days, 2020003], co2_option="W")
+
+
+def test_annual_files_joined_keep_their_site(tmp_path: Path) -> None:
+    """``pandas.concat`` keeps ``attrs`` only when they are equal: the files' headers are not in them."""
+    first = _two_layouts(tmp_path)
+    both = pd.concat([read_wth(f, dssat_spans=True) for f in (first, tmp_path / "XXXX2001.WTH")])
+    assert both.attrs["site"]["LAT"] == -33.929

@@ -47,7 +47,7 @@ from numpy.typing import ArrayLike
 from agrijax.core.coefficients import Coefficients, Provenance, coef
 
 from ._f77 import decimal_of, nint, read_f, round_trip, write_f
-from .sol import SoilProfile, read_sol
+from .sol import SoilProfile, read_sol_profile
 
 __all__ = [
     "DSSAT_SOIL_INPUT",
@@ -330,18 +330,18 @@ def find_soil_profile(profile_id: str, dirs: Sequence[Path]) -> SoilProfile:
     alt = f"{pid[:2]}.SOL"
     soil_sol = first("SOIL.SOL")
     if soil_sol is not None:
-        prof = read_sol(soil_sol, dssat_spans=True)
-        if pid in prof:
-            return prof[pid]
+        found = read_sol_profile(soil_sol, pid, dssat_spans=True)
+        if found is not None:
+            return found
     path = first(alt)
     if path is None:
         raise FileNotFoundError(
             f"soil profile {pid}: neither SOIL.SOL nor {alt} holds it in {[str(d) for d in dirs]}"
         )
-    prof = read_sol(path, dssat_spans=True)
-    if pid not in prof:
+    found = read_sol_profile(path, pid, dssat_spans=True)
+    if found is None:
         raise KeyError(f"soil profile {pid} is not in {path}")
-    return prof[pid]
+    return found
 
 
 # ------------------------------------------------------------------------ layer redistribution

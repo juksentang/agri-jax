@@ -11,7 +11,10 @@ cm-3, SLOC/SLCL/SLSI %). ``-99`` becomes NaN in the layer table.
 How DSSAT reads the file (``IPSOIL_Inp``): the title and ``@SITE`` lines have fixed formats; the
 surface and layer tables are read by ``PARSE_HEADERS`` spans with a list-directed ``READ`` per
 field (the column right after each header token belongs to no field); blank and ``!`` lines are
-skipped (a table ends only at the next ``@`` or ``*`` line); the rows of a second layer table go
+skipped (a table ends only at the next ``@`` or ``*`` line); a profile is the first one whose
+title carries the id (a later profile of the same id is never read), it ends at the next ``*``
+line of any kind (also ``*SOILS``), and a ``*`` line whose columns 2-5 are ``SOIL`` (any case) is no title;
+the rows of a second layer table go
 to layers 1, 2, ... by position, whatever their ``SLB``. By default :func:`read_sol` splits
 fields by the header positions (:mod:`._fixed`), which also reads a value that touches its left
 neighbour (``1.20 1.552`` under ``SBDM  SLOC``, where DSSAT reads ``SLOC`` = ``.552``), and
@@ -24,7 +27,6 @@ raises a ``UserWarning``, since the two rules then give different layers.
 from __future__ import annotations
 
 import math
-import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +34,7 @@ from typing import Any
 
 import pandas as pd
 
+from ._cache import cache_warn, file_cached
 from ._fixed import (
     convert,
     dssat_header_spans,
@@ -44,7 +47,7 @@ from ._fixed import (
     split_fixed,
 )
 
-__all__ = ["SoilProfile", "read_sol", "write_sol"]
+__all__ = ["SoilProfile", "read_sol", "read_sol_profile", "write_sol"]
 
 _JOINS = ("SCS FAMILY", "SCS Family")
 
@@ -156,14 +159,48 @@ def _pair_by_row(tables: list[pd.DataFrame]) -> pd.DataFrame:
     return merged
 
 
+@file_cached
 def read_sol(path: str | Path, *, dssat_spans: bool = False) -> dict[str, SoilProfile]:
     """Read every profile of a ``.SOL`` file (see module docstring).
 
     ``dssat_spans=True`` reads the surface and layer tables exactly as DSSAT 4.8 does
     (``PARSE_HEADERS`` spans, first list-directed item, layer tables paired by row), so the
-    values are the ones ``dscsm048`` simulates with.
+    values are the ones ``dscsm048`` simulates with. Each file is parsed once per process
+    (:mod:`._cache`: keyed by its content; every call returns its own copy).
     """
+    return _parse_sol(read_lines(path), path, dssat_spans)
+
+
+def _is_soil_line(ln: str) -> bool:
+    """A ``*SOIL...`` line, which is no profile title (``IPSOIL_Inp``: ``IF (C255(2:5) .EQ. 'SOIL')
+    GO TO 5025``). DSSAT compares as written, so it takes ``*Soils: Brazil`` (the first line of
+    several shipped files) as the title of a profile ``Soils: Bra`` that no FileX can name; here the
+    test ignores case, so that line adds no such profile."""
+    return ln.startswith("*") and ln[1:5].upper() == "SOIL"
+
+
+def _title_lines(lines: list[str]) -> list[int]:
+    """Indices of the profile title lines (``*`` lines but ``*SOIL...``)."""
+    return [i for i, ln in enumerate(lines) if ln.startswith("*") and not _is_soil_line(ln)]
+
+
+@file_cached
+def read_sol_profile(path: str | Path, profile_id: str, *, dssat_spans: bool = False) -> SoilProfile | None:
+    """The profile ``profile_id`` of a ``.SOL`` file (``None`` when the file lacks it): the value
+    ``read_sol(path, dssat_spans=...).get(profile_id)`` returns (the first block of that id, as
+    DSSAT takes it), parsing that block only. Cached like :func:`read_sol`."""
     lines = read_lines(path)
+    mine = [i for i in _title_lines(lines) if _parse_title(lines[i])[0] == profile_id]
+    if not mine:
+        return None
+    a = mine[0]
+    later = [i for i in range(a + 1, len(lines)) if lines[i].startswith("*")]
+    block = lines[a : later[0] if later else len(lines)]
+    return _parse_sol(block, path, dssat_spans).get(profile_id)
+
+
+def _parse_sol(lines: list[str], path: str | Path, dssat_spans: bool) -> dict[str, SoilProfile]:
+    """The profiles of the ``.SOL`` lines ``lines`` (:func:`read_sol`; ``path`` for messages)."""
     profiles: dict[str, SoilProfile] = {}
     prof: SoilProfile | None = None
     tables: list[pd.DataFrame] = []
@@ -176,12 +213,12 @@ def read_sol(path: str | Path, *, dssat_spans: bool = False) -> dict[str, SoilPr
             for t in tables[1:]:
                 slb = t["SLB"].to_numpy(dtype=float)
                 if len(slb) > len(first) or not (slb == first[: len(slb)]).all():
-                    warnings.warn(
+                    cache_warn(
                         f"{path}: profile {prof.id}: a layer table lists SLB {slb.tolist()} but the "
                         f"first one {first.tolist()}; DSSAT pairs the tables by row, "
                         + ("as read here" if dssat_spans else "read_sol by SLB (dssat_spans=True: by row)"),
                         UserWarning,
-                        stacklevel=3,
+                        stacklevel=5,
                     )
             if dssat_spans:
                 merged = _pair_by_row(tables)
@@ -190,17 +227,19 @@ def read_sol(path: str | Path, *, dssat_spans: bool = False) -> dict[str, SoilPr
                 for t in tables[1:]:
                     merged = merged.merge(t, on="SLB", how="left")
             prof.layers = merged.reset_index(drop=True)
-        profiles[prof.id] = prof
+        profiles.setdefault(prof.id, prof)  # DSSAT reads the first profile of an id
 
     i = 0
     n = len(lines)
     while i < n:
         ln = lines[i]
         if ln.startswith("*"):
-            if ln.upper().startswith("*SOILS"):
+            finish()  # any '*' line ends a profile (IGNORE3 returns at it)
+            if _is_soil_line(ln):
+                prof = None
+                tables = []
                 i += 1
                 continue
-            finish()
             pid, source, texture, depth, desc = _parse_title(ln)
             prof = SoilProfile(pid, source, texture, depth, desc)
             tables = []

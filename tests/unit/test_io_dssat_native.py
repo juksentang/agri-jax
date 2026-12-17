@@ -5,6 +5,7 @@ parameters and KEP, and the scope check."""
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -263,6 +264,54 @@ def test_weather_near_zero_temperatures_that_are_weather_pass(tmp_path: Path) ->
     w = _wth(tmp_path / "XXXX8201.WTH", [("82056", 15.0, 0.01, 0.0, 0.0), ("82057", 15.0, 0.0, -0.5, 0.0)])
     r = native_weather(w, [1982056, 1982057], co2_option="W")
     np.testing.assert_array_equal(r.tmax, F([0.01, 0.0]))
+
+
+def test_the_next_annual_file_is_read_with_the_first_files_header(tmp_path: Path) -> None:
+    """dscsm048 skips the header of the next annual file and reads it with the first file's columns
+    (IPWTH_alt.for 666-697): with RAIN and DEWP swapped in the second file's header, the engine's RAIN
+    of 1983 is the number under the first file's RAIN position; a warning counts the changed values."""
+    site = "@ INSI      LAT     LONG  ELEV\n  XXXX   31.433   73.100   184\n"
+    (tmp_path / "XXXX8201.WTH").write_text(
+        f"*WEATHER DATA : TEST\n\n{site}@DATE  SRAD  TMAX  TMIN  RAIN  DEWP\n"
+        "82364  15.0  25.0  15.0   1.0   9.0\n82365  15.0  25.0  15.0   2.0   9.0\n"
+    )
+    (tmp_path / "XXXX8301.WTH").write_text(
+        f"*WEATHER DATA : TEST\n\n{site}@DATE  SRAD  TMAX  TMIN  DEWP  RAIN\n"
+        "83001  15.0  25.0  15.0   3.0   8.0\n83002  15.0  25.0  15.0   4.0   7.0\n"
+    )
+    days = [1982364, 1982365, 1983001, 1983002]
+    with pytest.warns(
+        UserWarning, match=r"XXXX8301\.WTH: read with the first weather file's header.*; 4 values"
+    ):
+        r = native_weather(tmp_path / "XXXX8201.WTH", days, co2_option="W")
+    np.testing.assert_array_equal(r.rain, F([1.0, 2.0, 3.0, 4.0]))
+    # the same header: no warning, the file's own columns
+    (tmp_path / "XXXX8301.WTH").write_text(
+        f"*WEATHER DATA : TEST\n\n{site}@DATE  SRAD  TMAX  TMIN  RAIN  DEWP\n"
+        "83001  15.0  25.0  15.0   8.0   3.0\n83002  15.0  25.0  15.0   7.0   4.0\n"
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        r = native_weather(tmp_path / "XXXX8201.WTH", days, co2_option="W")
+    np.testing.assert_array_equal(r.rain, F([1.0, 2.0, 8.0, 7.0]))
+
+
+@pytest.mark.parametrize(
+    ("site", "lat"),
+    [
+        ("@ INSI      LAT     LONG  ELEV\n  XXXX            73.100   184\n", "blank"),
+        ("@ INSI      LAT     LONG  ELEV\n  XXXX      abc   73.100   184\n", "unreadable"),
+        ("@ INSI     LONG  ELEV\n  XXXX   73.100   184\n", "no column"),
+    ],
+)
+def test_weather_without_a_readable_latitude_is_refused(tmp_path: Path, site: str, lat: str) -> None:
+    """A missing, blank or unreadable LAT is refused (DSSAT goes on, from the source, not run)."""
+    w = tmp_path / "XXXX8201.WTH"
+    w.write_text(
+        f"*WEATHER DATA : TEST {lat}\n\n{site}@DATE  SRAD  TMAX  TMIN  RAIN\n82056  15.0  25.0  15.0   0.0\n"
+    )
+    with pytest.raises(ValueError, match=r"XXXX8201\.WTH: the weather site line has no readable LAT"):
+        native_weather(w, [1982056], co2_option="W")
 
 
 # ------------------------------------------------------------------------ management

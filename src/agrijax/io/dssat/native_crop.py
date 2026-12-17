@@ -96,6 +96,7 @@ def native_cultivar(cul: str | Path, cultivar: str) -> dict[str, Any]:
     from .genotype import read_cul
 
     t = read_cul(cul)
+    t.attrs = {}  # this call's own copy; the layout attrs would be deep-copied on every row access
     ids = [str(i).strip() for i in t.index]
     if cultivar not in ids:
         raise ValueError(f"cultivar {cultivar} not in {Path(cul).name}")
@@ -213,14 +214,31 @@ def season_start(x: Mapping[str, Any], trno: int, first_weather: int | None = No
 
 def last_weather_day(wth: str | Path, century: int | None = None) -> int:
     """The last day (``YYYYDDD``) of the weather that continues from the file ``wth`` through the
-    station's next-year files (``<INSI><YY>01.WTH``), as the native weather reads it."""
-    from .native_weather import _next_year_file
-    from .wth import read_wth
+    station's next-year files (``<INSI><YY>01.WTH``), as the native weather reads it.
+
+    A later file whose ``@DATE`` columns sit elsewhere is read with the first file's header, as DSSAT
+    reads it, and may then hold a record DSSAT stops on (a minus sign cut off: ``TMAX < TMIN``). The
+    weather ends on the day before that record: DSSAT completes a season that ends earlier, and the
+    days after a season must not refuse it."""
+    from ._cache import shared
+    from .native_weather import _next_year_file, first_stop
+    from .wth import read_date_header, read_wth
 
     p = Path(wth)
     last = None
+    header = None
     while p.is_file():
-        df = read_wth(p, dssat_spans=True, century=century)
+        df = shared(read_wth, p, dssat_spans=True, century=century)  # read only
+        own = shared(read_date_header, p)
+        if header is None:
+            header = own
+        elif own != header:
+            eng = shared(read_wth, p, dssat_spans=True, century=century, header=header)  # read only
+            stop = first_stop(eng)
+            if stop == 0:
+                break
+            if stop is not None:
+                return int(eng["date"].iloc[stop - 1].strftime("%Y%j"))
         d = df["date"].iloc[-1]
         last = int(d.strftime("%Y%j"))
         try:

@@ -8,26 +8,32 @@ For the simulated days of a run this returns what ``WEATHR`` (DSSAT-CSM v4.8.6.0
   lines 1337-1345; a day with ``TMAX < TMIN``, negative rain or missing radiation stops DSSAT,
   1283-1292: raised here);
 * ``TAVG`` of ``HMET`` and the 2 m wind run (:mod:`agrijax.forcing.dssat_weather`), with the file's
-  ``LAT`` and ``WNDHT`` (``WNDHT <= 0`` or missing -> 2 m, line 450);
+  ``LAT`` (missing or unreadable: refused, :func:`_site_latitude`) and ``WNDHT``
+  (``WNDHT <= 0`` or missing -> 2 m, line 450);
 * ``CO2`` of ``CO2VAL`` (``Weather/CO2VAL.for``): option ``M`` the monthly series of the engine's
   ``StandardData/CO2048.WDA`` (the value of the last record on or before the simulation start,
   then the value of a record on its own day; records below 1 ppm or past the year's last day are
   skipped: SEASINIT 61-212, RATE 215-246), ``D`` the file's ``@CO2BAS``, ``W`` the weather file's
   site ``CCO2`` (or ``CO2``) when above 1 ppm (67-70), else the daily ``DCO2`` column (238-242).
 
-A season crossing a year reads the next year's file ``<INSI><YY+1>01.WTH`` (the ``IPWTH`` naming).
+A season crossing a year reads the next year's file ``<INSI><YY+1>01.WTH`` (the ``IPWTH`` naming),
+with the first file's ``@DATE`` header, as ``IPWTH`` does in a single run (the new file's own header
+is skipped; in batch or sequence runs DSSAT may keep the previous run's header, from the source, not
+run); a warning gives the number of values that a reading with the file's own header would change.
 Not supported (raised): generated weather (``WTHER`` other than ``M``) and FileX environment
 modifications (``WTHMOD``, treatment ``ME`` level): their daily values are not ported.
 """
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 from agrijax.core.coefficients import Coefficients, Provenance, coef
 from agrijax.forcing.dssat_weather import (
@@ -38,9 +44,10 @@ from agrijax.forcing.dssat_weather import (
     wind_at_2m,
 )
 
+from ._cache import file_cached, shared
 from ._f77 import nint
 from ._fixed import read_lines
-from .wth import read_wth
+from .wth import read_date_header, read_wth
 
 __all__ = [
     "DSSAT_WEATHER_INPUT",
@@ -124,6 +131,7 @@ class CO2Series:
     co2: np.ndarray
 
 
+@file_cached
 def read_co2_series(path: str | Path, c: WeatherInputCoefficients = DSSAT_WEATHER_INPUT) -> CO2Series:
     """Host-side: the base value and the valid records of a DSSAT CO2 file, as ``CO2VAL`` keeps them."""
     lines = read_lines(path)
@@ -267,6 +275,102 @@ def _check_daily(
             )
 
 
+def _site_latitude(site: dict[str, object], file: str) -> float:
+    """The station latitude of the weather file's site line, refused when missing or unreadable.
+    From the source (``IPWTH_alt.for`` 404-412, not run), DSSAT would not stop: it keeps its initial
+    -99 or sets 0, and the day length would be that of a wrong latitude."""
+    lat = site.get("LAT", site.get("WTHLAT"))
+    if isinstance(lat, bool) or not isinstance(lat, (int, float)) or not np.isfinite(lat):
+        raise ValueError(
+            f"{file}: the weather site line has no readable LAT ({lat!r}); the day length needs the "
+            "station latitude: give it in the file"
+        )
+    return float(lat)
+
+
+#: the daily columns a run cannot do without
+_DAILY = ("srad", "tmax", "tmin", "rain")
+
+
+def station_frames(
+    first: Path, want: Sequence[date], *, need_all: bool = True
+) -> tuple[list[pd.DataFrame], list[str]]:
+    """Host-side, read only: the daily frames of the weather file ``first`` and of the station's next
+    annual files (``<INSI><YY>01.WTH``) until every day of ``want`` is held, and their names. Each
+    later file is read with the first file's ``@DATE`` header (:func:`_with_first_header`).
+    ``need_all=False`` stops at the first file that is missing instead of raising."""
+    frames: list[pd.DataFrame] = []
+    files: list[str] = []
+    held: set[date] = set()
+    need = set(want)
+    path = first
+    century = min(want).year // 100  # of the first file's YYDDD records; a next-year file names its own
+    header: str | None = None
+    while True:
+        df = shared(read_wth, path, dssat_spans=True, century=century)  # read only
+        own = shared(read_date_header, path)
+        if header is None:
+            header = own
+        elif own != header:
+            df = _with_first_header(path, df, own, header, century)
+        frames.append(df)
+        files.append(path.name)
+        held.update(df["date"].dt.date)
+        missing = sorted(need - held)
+        if not missing:
+            break
+        nxt = _next_year_file(path, missing[0].year)
+        if nxt == path or not nxt.is_file():
+            if not need_all:
+                break
+            raise FileNotFoundError(f"weather for {missing[0]} not in {files} (next file {nxt.name} missing)")
+        path = nxt
+        century = missing[0].year // 100  # UAFD0001.WTH after UAFD9901.WTH holds 2000, not 1900
+    return frames, files
+
+
+def _with_first_header(
+    path: Path, own: pd.DataFrame, own_header: str, header: str, century: int
+) -> pd.DataFrame:
+    """The next annual file ``path`` read as ``dscsm048`` reads it in a single run, with the first
+    file's ``@DATE`` header (names and positions; ``IPWTH_alt.for`` 666-697 skips the new file's
+    header), and a warning with the number of values that differ from the file's own header. In
+    batch or sequence runs DSSAT may keep the header of the previous run's file instead
+    (``IPWTH_alt.for`` 196, 340-498; from the source, not run): not modelled here."""
+    eng = shared(read_wth, path, dssat_spans=True, century=century, header=header)  # read only
+    changed = 0
+    for name in sorted((set(own.columns) | set(eng.columns)) - {"date"}):
+        a = own[name].to_numpy(dtype=float) if name in own.columns else np.full(len(own), np.nan)
+        b = eng[name].to_numpy(dtype=float) if name in eng.columns else np.full(len(eng), np.nan)
+        n = min(len(a), len(b))
+        same = (a[:n] == b[:n]) | (np.isnan(a[:n]) & np.isnan(b[:n]))
+        changed += int(np.sum(~same)) + abs(len(a) - len(b))
+    if changed:
+        warnings.warn(
+            f"{path.name}: read with the first weather file's header, as dscsm048 does in a single run "
+            f"(IPWTH_alt.for 666-697; batch or sequence runs may keep the previous run's header, from "
+            f"the source, not run); {changed} values differ from a reading with the file's own header "
+            f"({own_header.strip()!r} vs {header.strip()!r})",
+            UserWarning,
+            stacklevel=3,
+        )
+    return eng
+
+
+def first_stop(df: pd.DataFrame, c: WeatherInputCoefficients = DSSAT_WEATHER_INPUT) -> int | None:
+    """The position of the first daily record of ``df`` that :func:`native_weather` refuses because
+    DSSAT stops on it (``IPWTH_alt.for`` DailyWeatherCheck 1283-1292: a missing value, negative rain or
+    radiation, ``TMAX < TMIN``, radiation above the limit, a record of zeros); ``None``: no such record."""
+    v = {k: df[k].to_numpy(dtype=float) if k in df.columns else np.full(len(df), np.nan) for k in _DAILY}
+    bad = ~np.all([np.isfinite(a) for a in v.values()], axis=0)
+    bad |= (v["rain"] < 0) | (v["srad"] < 0) | (v["tmax"] < v["tmin"]) | (v["srad"] > c.srad_max)
+    scale = _F(c.temp_zero_scale)
+    for i in np.nonzero(~bad & (np.abs(v["tmax"]) < 1.0) & (np.abs(v["tmin"]) < 1.0))[0]:
+        bad[i] = nint(_F(v["tmax"][i]) * scale) == 0 and nint(_F(v["tmin"][i]) * scale) == 0
+    hit = np.nonzero(bad)[0]
+    return int(hit[0]) if hit.size else None
+
+
 def _next_year_file(p: Path, year: int) -> Path:
     name = p.name
     if len(name) >= 12 and name[4:6].isdigit():
@@ -287,37 +391,21 @@ def native_weather(
     start) from the weather file ``wth`` of the first day (the ``WEATHERW`` file of ``DSSAT48.INP``)
     and, for option ``M`` / ``D``, the engine's ``co2_file`` (module docstring)."""
     want = yrdoy_dates(days)
-    path = Path(wth)
-    frames = []
-    site: dict[str, object] = {}
-    files: list[str] = []
+    frames, files = station_frames(Path(wth), want)
+    site: dict[str, object] = dict(frames[0].attrs["site"])
     have: dict[date, tuple[int, int]] = {}
-    need = set(want)
-    century = want[0].year // 100  # of the first file's YYDDD records; a next-year file names its own
-    while True:
-        df = read_wth(path, dssat_spans=True, century=century)
-        if not site:
-            site = dict(df.attrs["site"])
-        frames.append(df)
-        files.append(path.name)
+    for fi, df in enumerate(frames):
         for i, d in enumerate(df["date"].dt.date):
-            have.setdefault(d, (len(frames) - 1, i))
-        missing = sorted(need - set(have))
-        if not missing:
-            break
-        nxt = _next_year_file(path, missing[0].year)
-        if nxt == path or not nxt.is_file():
-            raise FileNotFoundError(f"weather for {missing[0]} not in {files} (next file {nxt.name} missing)")
-        path = nxt
-        century = missing[0].year // 100  # UAFD0001.WTH after UAFD9901.WTH holds 2000, not 1900
+            have.setdefault(d, (fi, i))
+
+    where = np.asarray([have[d] for d in want], dtype=np.int64).reshape(len(want), 2)
 
     def col(name: str) -> np.ndarray:
         out = np.full(len(want), np.nan)
-        for j, d in enumerate(want):
-            fi, ri = have[d]
-            df = frames[fi]
+        for fi, df in enumerate(frames):
             if name in df.columns:
-                out[j] = float(df[name].iloc[ri])
+                on = where[:, 0] == fi
+                out[on] = df[name].to_numpy(dtype=float)[where[on, 1]]
         return out
 
     srad, tmax, tmin, rain = (col(k) for k in ("srad", "tmax", "tmin", "rain"))
@@ -329,8 +417,7 @@ def native_weather(
     tmax32, tmin32, rain32 = tmax.astype(_F), tmin.astype(_F), rain.astype(_F)
     _check_daily(want, files, srad.astype(_F), tmax32, tmin32, c)
     srad32 = np.maximum(srad.astype(_F), _F(c.srad_min)).astype(_F)
-    lat = site.get("LAT")
-    xlat = _F(lat) if isinstance(lat, (int, float)) else _F(0.0)
+    xlat = _F(_site_latitude(site, files[0]))
     wh = site.get("WNDHT")
     windht = _F(wh) if isinstance(wh, (int, float)) and wh > 0 else _F(c.windht_default)
     doy = np.asarray([d.timetuple().tm_yday for d in want])
@@ -340,7 +427,7 @@ def native_weather(
     windsp = wind_at_2m(wind, windht, w)
     cc = site.get("CCO2", site.get("CO2"))
     cco2 = float(cc) if isinstance(cc, (int, float)) else None
-    series = read_co2_series(co2_file, c) if co2_file is not None else None
+    series = shared(read_co2_series, co2_file, c) if co2_file is not None else None  # read only
     dco2 = col("dco2") if any("dco2" in f.columns for f in frames) else col("co2")
     co2 = co2_daily(days, co2_option, series, cco2, dco2, c)
     return DailyWeatherRecord(

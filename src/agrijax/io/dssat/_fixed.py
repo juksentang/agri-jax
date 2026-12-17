@@ -26,6 +26,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ._cache import read_bytes
+
 _INT = re.compile(r"^[+-]?\d+$")
 _FLOAT = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
 
@@ -38,7 +40,7 @@ def read_lines(path: str | Path) -> list[str]:
     A DOS end-of-file byte (``Ctrl-Z``, ``\\x1a``, left at the end of some old example files)
     ends the text.
     """
-    text = Path(path).read_bytes().decode("latin-1").split("\x1a", 1)[0]
+    text = read_bytes(path).decode("latin-1").split("\x1a", 1)[0]
     return [ln.rstrip("\r\n").replace("\t", " ") for ln in text.splitlines()]
 
 

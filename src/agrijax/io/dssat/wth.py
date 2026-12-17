@@ -38,6 +38,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ._cache import file_cached
 from ._fixed import (
     convert,
     dssat_header_spans,
@@ -163,12 +164,36 @@ def _field_values(
     return vals, raws
 
 
-def read_wth(path: str | Path, *, dssat_spans: bool = False, century: int | None = None) -> pd.DataFrame:
+@file_cached
+def read_date_header(path: str | Path) -> str:
+    """The last ``@DATE`` header line of a ``.WTH`` file (empty: none). Not in ``read_wth``'s ``attrs``:
+    ``pandas.concat`` keeps the attributes of annual files only when they are all equal."""
+    own = ""
+    for ln in read_lines(path):
+        if ln.startswith("@"):
+            toks = header_tokens(ln)
+            if toks and toks[0][0] == "DATE":
+                own = ln
+    return own
+
+
+@file_cached
+def read_wth(
+    path: str | Path,
+    *,
+    dssat_spans: bool = False,
+    century: int | None = None,
+    header: str | None = None,
+) -> pd.DataFrame:
     """Read a ``.WTH`` file into a daily DataFrame (see module docstring).
 
     ``dssat_spans=True`` splits every field exactly as DSSAT 4.8 does (``PARSE_HEADERS`` spans,
     list-directed read), so the values are the ones ``dscsm048`` simulates with. ``century``
     (e.g. ``19``) is the century of the first ``YYDDD`` record; by default ``YY <= 35`` is 20YY.
+    ``header`` (an ``@DATE`` line) reads the file's daily lines with that header's names and
+    positions instead of the file's own, as ``dscsm048`` reads the next annual file with the first
+    file's header (``IPWTH_alt.for`` 666-697: the new file's header is skipped, ``PARSE_HEADERS`` is
+    not called again); :func:`read_date_header` gives a file's own line.
     """
     lines = read_lines(path)
     title = next((ln for ln in lines if ln.startswith(("*", "$"))), "")
@@ -185,8 +210,11 @@ def read_wth(path: str | Path, *, dssat_spans: bool = False, century: int | None
             toks = header_tokens(ln)
             tnames = [t[0] for t in toks]
             if tnames and tnames[0] == "DATE":
+                if header is not None:
+                    toks = header_tokens(header)
+                    tnames = [t[0] for t in toks]
                 names = tnames
-                spans = dssat_header_spans(ln)
+                spans = dssat_header_spans(ln if header is None else header)
                 if len(spans) != len(toks):  # a '!' inside the header: DSSAT stops there
                     toks = toks[: len(spans)]
                     names = names[: len(spans)]

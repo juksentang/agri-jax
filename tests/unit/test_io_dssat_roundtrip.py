@@ -429,6 +429,8 @@ def _dssat_layer_tables(path: Path) -> dict[str, list[tuple[list[str], list[list
     for ln in read_lines(path):
         if ln.startswith("*"):
             pid = None if ln.upper().startswith("*SOILS") else ln[1:11].strip()
+            if pid in out:  # a later profile of the same id is never read (UA.SOL: UAFD040002 twice)
+                pid = None
             if pid is not None:
                 out[pid] = []
             table = None
