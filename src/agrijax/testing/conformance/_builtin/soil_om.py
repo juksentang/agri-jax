@@ -127,8 +127,8 @@ def _none(before: Any, after: Any, params: Any, forcing_t: Any) -> Any:
 #: contracts the product and the difference into one fused multiply-add in one of the two programs
 #: and not in the other (the two are compiled separately): one rounding of the product, at most
 #: half an ulp of 0.253 (1.5e-8 in float32), is 64 ulp of the result. Measured on four CPU node
-#: configurations (rorqual, AMD EPYC 9654, at its native AVX-512, with XLA_FLAGS=--xla_cpu_max_isa=AVX2
-#: and with =AVX; Fir, AMD EPYC 9655, native AVX-512), every variant:
+#: configurations (AMD EPYC 9654 at its native AVX-512, with XLA_FLAGS=--xla_cpu_max_isa=AVX2 and with
+#: =AVX; AMD EPYC 9655, native AVX-512), every variant:
 #: * float32: DLTFON differs on the two AVX-512 nodes alike, by 5.6e-9 on the nominal inputs (24 ulp of
 #:   -0.0030, 1.5 ulp of the layer profile's largest value; 0.18 of the criterion) and by 4.5e-8 on the
 #:   wet ones (8 ulp of -0.112, 6 ulp of the largest; 0.54 of the criterion; the check runs the nominal

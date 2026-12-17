@@ -21,13 +21,13 @@ import pytest
 from agrijax.iface.crop import CropNIn
 from agrijax.iface.nitrogen import CropNFactor, CropTissueN
 from agrijax.processes.crop.ceres_maize.n_tissue import ceres_n_tissue
-from agrijax.processes.n_supply.ceres_maize_coefficients import DSSAT_NFACTO_COEFFICIENTS as C
-from agrijax.processes.n_supply.ceres_maize_nfacto import (
+from agrijax.processes.crop.ceres_maize.nfacto import (
     CeresNfactoState,
     ceres_maize_nfacto,
     n_factors,
     n_pool,
 )
+from agrijax.processes.crop.ceres_maize.nfacto_coefficients import DSSAT_NFACTO_COEFFICIENTS as C
 from agrijax.testing.conformance._builtin import ceres_maize_n as cn
 
 

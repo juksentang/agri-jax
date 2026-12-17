@@ -81,7 +81,7 @@ def _tables(drop: tuple[str, str] | None = None) -> dict[str, dict[str, np.ndarr
     pl = {"UNO3": lay()[4:9], "UNH4": lay()[4:9], "date": dates[4:9]}
     t = {
         "soil_drivers": sd,
-        "soilprop_n_on": sp,
+        "soil_props_on": sp,
         "soil_n": sn,
         "plant_drivers": pl,
         "spam_n_on": {"XHLAI": rng.uniform(0, 3, N).astype(F32), "date": dates},
@@ -144,10 +144,10 @@ def test_harness_builds_every_input_from_its_field() -> None:
     assert season.soil_temp is not None and season.canopy is not None and season.albedo is not None
     act = np.arange(NL) < NL - 1
     np.testing.assert_array_equal(
-        np.asarray(season.forcing.dul[0]), _tables()["soilprop_n_on"]["DUL"][0] * act
+        np.asarray(season.forcing.dul[0]), _tables()["soil_props_on"]["DUL"][0] * act
     )
     np.testing.assert_array_equal(
-        np.asarray(season.forcing.dul[1]), _tables()["soilprop_n_on"]["DUL"][0] * act
+        np.asarray(season.forcing.dul[1]), _tables()["soil_props_on"]["DUL"][0] * act
     )
     assert bool(season.forcing.additions.fert_day[2]) and bool(season.forcing.additions.iuon[2])
     t = _tables()
@@ -167,7 +167,7 @@ def test_harness_builds_every_input_from_its_field() -> None:
     used = [
         (d.table, d.field)
         for d in DRIVER_TABLE.values()
-        if d.table in ("soil_drivers", "soilprop_n_on", "plant_drivers", "spam_in", "spam_n_on")
+        if d.table in ("soil_drivers", "soil_props_on", "plant_drivers", "spam_in", "spam_n_on")
     ]
     for table, field in used:
         for name in field.split(", "):

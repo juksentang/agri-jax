@@ -52,7 +52,7 @@ from agrijax.processes.crop.ceres_maize import plantgro_outputs
 from agrijax.processes.crop.ceres_maize.n_model import n_crop_state
 from agrijax.processes.crop.ceres_maize.n_state import CeresMaizeNParams
 from agrijax.processes.crop.ceres_maize.n_tissue import n_readouts
-from agrijax.processes.n_supply.ceres_maize_nfacto import CeresNfactoParams, CeresNfactoState
+from agrijax.processes.crop.ceres_maize.nfacto import CeresNfactoParams, CeresNfactoState
 from agrijax.processes.solutes.replay import SoilNReplayState
 from agrijax.sites.dssat_inputs import ceres_forcing, ceres_params
 from agrijax.testing.conformance._builtin.ceres_maize_n import CROP_N_STEPS, n_entries
@@ -150,7 +150,7 @@ def drivers(key: str, out: Path, data_dir: Path) -> tuple[CeresMaizeNParams, dic
 def static_soil_deviation(data_dir: Path, key: str, nl: int, rooted: np.ndarray) -> float:
     """The largest relative change, over the season, of ``DLAYR``, ``LL``, ``DUL``, ``SAT`` of a layer
     with roots in the nitrogen-on ``SOILPROP`` (the crop reads the season's first)."""
-    sp = dh.load_table(data_dir, key, "soilprop_n_on")
+    sp = dh.load_table(data_dir, key, "soil_props_on")
     worst = 0.0
     for name in ("DLAYR", "LL", "DUL", "SAT"):
         v = np.asarray(sp[name], dtype=np.float64)[:, :nl]

@@ -11,7 +11,7 @@
   window and ``LFD10`` of every ``SoilNi`` RATE call (``IUON``, the flush where the day of year equals
   ``IUOF``, ``LFD10``, after the fertiliser block) and the ``FERTDATA`` it reads.
 * On all 43 nitrogen-on treatments: the daily ``FERTDATA`` the ``SoilNi`` RATE call reads (the instrumented tables ``soil_drivers``) to
-  REAL*4; the ``UNINCO`` days (``sets/rn3_days.json``: from the first AP001 / AP003 application in
+  REAL*4; the ``UNINCO`` days (``sets/uninco_days.json``: from the first AP001 / AP003 application in
   BRPI0202 and UFGA8201, never in the other five FileX); the initial ``NO3``/``NH4`` of every printed
   layer against the day-0 row of the one-treatment ``SoilNi.OUT`` (``ref_n_on_trt``) within one print
   unit; every season shorter than 365 days (the urea flush compares the day of year only).
@@ -52,6 +52,8 @@ from agrijax.sites.soil_n_inputs import DSSAT_FERT_PLACE, soil_n_inputs
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_dssat_native_coefficients_source import _code, _lines, _numbers, _unit_at
+
+from agrijax.port.data_layout import data_path, public_keys
 
 F = np.float32
 CASES = Path("dumps/tables/ceres_n486/cases")
@@ -97,7 +99,7 @@ def eng() -> Path:
 
 @pytest.fixture(scope="module")
 def sets(nd: Path) -> dict[str, Any]:
-    return json.loads((nd / "sets" / "sets.json").read_text())
+    return public_keys(nd.parent, json.loads((nd / "sets" / "sets.json").read_text()))
 
 
 def _std(eng: Path, name: str) -> Path:
@@ -143,7 +145,7 @@ def _rate_rows(c: dict[str, np.ndarray], dyn_key: str) -> np.ndarray:
 
 # ------------------------------------------------------------------------------ dump set: Fert_Place
 def test_fert_place_exit_on_dn(nd: Path, eng: Path, sets: dict[str, Any]) -> None:
-    for key in sets["DN"]:
+    for key in sets["maize_n_dumps"]:
         b = _built(nd, eng, key)
         c = _case(nd, "FERT_PLACE", key)
         rows = _rate_rows(c, "out.DYNAMIC")
@@ -164,7 +166,7 @@ def test_fert_place_exit_on_dn(nd: Path, eng: Path, sets: dict[str, Any]) -> Non
 
 # ------------------------------------------------------------------------ dump set: SoilNi_init, SoilOrg_init
 def test_soilni_init_on_dn(nd: Path, eng: Path, sets: dict[str, Any]) -> None:
-    for key in sets["DN"]:
+    for key in sets["maize_n_dumps"]:
         b = _built(nd, eng, key)
         c = _case(nd, "SOILNI_INIT", key)
         nl = int(c["in.SOILPROP%NLAYR"][0])
@@ -183,7 +185,7 @@ def test_soilni_init_on_dn(nd: Path, eng: Path, sets: dict[str, Any]) -> None:
 def test_soilorg_init_on_dn(nd: Path, eng: Path, sets: dict[str, Any]) -> None:
     table = read_residue_table(_std(eng, "RESCH048.SDA"))
     seen = 0
-    for key in sets["DN"]:
+    for key in sets["maize_n_dumps"]:
         b = _built(nd, eng, key)
         c = _case(nd, "SOILORG_INIT", key)
         r = initial_residue(b["x"], b["trno"])
@@ -209,7 +211,7 @@ def test_soilorg_init_on_dn(nd: Path, eng: Path, sets: dict[str, Any]) -> None:
 # ------------------------------------------------------------------------------ dump set: SoilNi RATE
 def test_urea_window_and_lfd10_on_dn(nd: Path, eng: Path, sets: dict[str, Any]) -> None:
     flushes = 0
-    for key in sets["DN"]:
+    for key in sets["maize_n_dumps"]:
         b = _built(nd, eng, key)
         c = _case(nd, "SOILNI", key)
         rows = _rate_rows(c, "in.CONTROL%DYNAMIC")
@@ -243,9 +245,9 @@ def _day0(path: Path) -> dict[str, tuple[float, float]]:
 
 
 def test_all_nitrogen_on_treatments(nd: Path, eng: Path, sets: dict[str, Any]) -> None:
-    days_json = json.loads((nd / "sets" / "rn3_days.json").read_text())
-    assert len(sets["A_N"]) == 43
-    for key in sets["A_N"]:
+    days_json = json.loads(data_path(nd.parent, "n/sets/uninco_days.json").read_text())
+    assert len(sets["maize_n"]) == 43
+    for key in sets["maize_n"]:
         b = _built(nd, eng, key)
         add, days = b["add"], b["days"]
         assert len(days) < 365, key
@@ -280,7 +282,7 @@ def test_all_nitrogen_on_treatments(nd: Path, eng: Path, sets: dict[str, Any]) -
 def test_nitrogen_on_materials_have_no_inhibitor(nd: Path, eng: Path, sets: dict[str, Any]) -> None:
     m = read_fertilizer_materials(_std(eng, "FERCH048.SDA"))
     used: set[int] = set()
-    for key in sets["A_N"]:
+    for key in sets["maize_n"]:
         exp, t = key.split("_t")
         x = read_filex(nd / "exp" / "n_on" / exp / f"{exp}.MZX")
         mf = int(treatment_levels(x, int(t)).get("MF", 0) or 0)

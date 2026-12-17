@@ -1,6 +1,17 @@
 """Computed producer of the crop nitrogen port (P10): CERES-Maize's ``MZ_NFACTO`` and the
 translocatable plant nitrogen ``NPOOL``, from the crop's tissue nitrogen of the same day.
 
+**Why it lives in the crop package.** ``MZ_NFACTO`` and ``NPOOL`` are CERES-Maize's own computation:
+they read only CERES-Maize's tissue nitrogen (PN4) and write, besides P10, the factors only
+CERES-Maize's grain nitrogen block reads (PN6); no soil process and no other crop uses them. The
+module was first placed under ``processes/n_supply`` as the computed twin of the P10 replay; with the
+soil half of the nitrogen day shared between crops, everything crop-specific sits in its crop's
+package and ``n_supply`` keeps only the crop-neutral replay. The entry ``n_supply.<slot>.ceres_maize_nfacto``,
+its state path ``n_supply.<slot>``, its params key ``n_supply`` and the process name are unchanged, so
+the day computes the same. Only the registry key follows the code (``crop/ceres_maize.nfacto@...``,
+formerly ``n_supply/ceres_maize_nfacto@...``): a key's first part is the directory of its code
+(AJ018, :func:`agrijax.iface.contract.registry_slot_problems`).
+
 The module state holds only ports: ``tissue_n_in`` (PN4, :class:`~agrijax.iface.nitrogen.CropTissueN`,
 ``iface.crop_tissue_n.<slot>``, published by the crop's ``n_conc`` after phenology), and its outputs
 ``n_out`` (P10, :class:`~agrijax.iface.crop.CropNIn`, ``iface.crop_n.<slot>``: ``NSTRES``,
@@ -39,7 +50,7 @@ from agrijax.core.state import Params, State, field
 from agrijax.iface.crop import CropNIn
 from agrijax.iface.nitrogen import CropNFactor, CropTissueN
 
-from .ceres_maize_coefficients import DSSAT_NFACTO_COEFFICIENTS, NfactoCoefficients
+from .nfacto_coefficients import DSSAT_NFACTO_COEFFICIENTS, NfactoCoefficients
 
 __all__ = [
     "CeresNfactoParams",
@@ -140,7 +151,7 @@ def n_pool(t: CropTissueN, nfac: Array, c: NfactoCoefficients) -> tuple[CropNFac
         "DSSAT-CSM v4.8.6.0 Plant/CERES-Maize/MZ_NFACTO.for and MZ_GROSUB.for:1039-1048, 1537-1554 (BSD-3)"
     ),
     fortran_name="MZ_NFACTO",
-    key="n_supply/ceres_maize_nfacto@dssat-4.8.6.0:faithful",
+    key="crop/ceres_maize.nfacto@dssat-4.8.6.0:faithful",
     provenance="translated_bsd3",
     grid="point",
     ref_build="dscsm048 v4.8.6.0 (build486)",

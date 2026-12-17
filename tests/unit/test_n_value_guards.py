@@ -36,7 +36,7 @@ SEASONS: dict[str, dict[str, Any]] = {
 #: with XLA_FLAGS=--xla_cpu_max_isa=AVX2 and =SSE4_2 as with the node's AVX-512)
 RTOL = 1e-9
 #: the pinned end-of-season values of each season (measured on the committed code, float64 on a
-#: rorqual CPU node)
+#: CPU node of the cluster)
 PINS: dict[str, dict[str, float]] = {
     "incorporated_residue": {
         "gwad": 4427.5615747990005,

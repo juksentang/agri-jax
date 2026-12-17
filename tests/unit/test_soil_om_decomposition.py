@@ -30,6 +30,10 @@ from agrijax.processes.soil_om.decomposition import temp_factor
 from agrijax.processes.soil_om.model import soilorg_rate
 from agrijax.processes.soil_om.state import SoilOmParams, SoilOmState
 
+pytestmark = pytest.mark.allow_skip(
+    reason="the float64 cases need jax_enable_x64 (skipped in the float32 tier)"
+)
+
 NL = 8
 NACT = 6
 

@@ -34,6 +34,8 @@ from test_soil_om_season_dssat import _at, _columns, _read_out
 from test_soil_om_season_dssat import _within as _within_om
 from test_solutes_season_dssat import TOTALS, _season, _total, _within
 
+from agrijax.port.data_layout import public_keys
+
 pytestmark = pytest.mark.allow_skip(reason="needs the DSSAT nitrogen reference data (cluster)")
 
 
@@ -49,7 +51,7 @@ def test_coupled_seasons(data_dir: Path, eng: Path) -> None:
     p = data_dir / N_SETS / "sets.json"
     if not p.is_file():
         pytest.skip(f"no {p}")
-    keys = list(json.loads(p.read_text())[N_ON_SET])
+    keys = list(public_keys(data_dir, json.loads(p.read_text()))[N_ON_SET])
     assert len(keys) == 43
     bad: list[str] = []
     n_ni = n_om = n_uninco = 0

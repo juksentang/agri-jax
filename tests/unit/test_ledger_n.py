@@ -21,6 +21,10 @@ from agrijax.core.ledger_n import NitrogenLedger, nitrogen_ledger
 from agrijax.core.process import CHECK_ENV
 from agrijax.core.state import State, field
 
+pytestmark = pytest.mark.allow_skip(
+    reason="the float64 cases need jax_enable_x64 (skipped in the float32 tier)"
+)
+
 X64 = pytest.mark.skipif(not jax.config.jax_enable_x64, reason="float64 needs x64")
 
 

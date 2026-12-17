@@ -98,7 +98,8 @@ def test_fixture_treatment() -> None:
     p.layers["SLOC"] = np.where(p.layers["SLOC"].to_numpy(dtype=float) > 0, p.layers["SLOC"], 0.3)
     layers = native_soil(p, "3")
     _, add = soil_om_inputs(
-        FIX / "NTST9001.MZX", 6, p, layers, days=_days(1990090, 10), residue_file=FIX / "RESCH_TEST.SDA",
+        FIX / "NTST9001.MZX", 6, p, layers, days=_days(1990090, 10), crop="MZ",
+        residue_file=FIX / "RESCH_TEST.SDA",
         fertilizer_file=FIX / "FERCH_TEST.SDA",
     )  # fmt: skip
     d = int(np.nonzero(np.asarray(add.res_day))[0][0])

@@ -13,7 +13,7 @@ For treatment ``trno`` of a maize FileX, :func:`ceres_n_free_run_inputs` gives :
   uses) is the labelled nitrogen-on ``SOILPROP`` replay: the soil series of the nitrogen-on water
   tables (``<data>/n/n_on``, the free-run builder's layout), ``BD`` of the soil-driver table and
   ``KG2PPM`` of the ``SOILPROP`` table (``<data>/n/dumps/tables/ceres_n486/<key>_soil_drivers.npz``,
-  ``<key>_soilprop_n_on.npz``) on each day, and the SEASINIT soil from the ``SOILPROP`` table's row of the
+  ``<key>_soil_props_on.npz``) on each day, and the SEASINIT soil from the ``SOILPROP`` table's row of the
   first day. They stand for the organic-matter block of ``SOILDYN`` (``Soil/SoilUtilities/SOILDYN.for:
   1193-1416``), which is not ported: with nitrogen on ``SOILDYN`` moves ``BD``, ``DUL``, ``SAT`` and
   ``KG2PPM = 10 / (BD DLAYR)`` (``:997``) with the organic matter, so the replay is the published
@@ -23,7 +23,13 @@ For treatment ``trno`` of a maize FileX, :func:`ceres_n_free_run_inputs` gives :
   ``out=None`` is allowed there (the season is then the native free run's own, without DSSAT), and
   ``extend_days`` adds the real days after the season (:attr:`CeresNFreeRun.n_ext`: the water side's
   weather extension, :func:`~agrijax.sites.dssat_free_run.free_run_inputs` with ``extend_days``, and
-  the nitrogen records, the hourly weather and the static soil on the same days);
+  the nitrogen records, the hourly weather and the static soil on the same days). ``"computed"``:
+  ``SOILDYN`` itself (:func:`~agrijax.models.day_dssat486_n.day_dssat486_n` with
+  ``soilprop="computed"``): the daily ``SOILPROP`` formed in the day from the computed soil organic
+  matter on the baseline of the soil file (the season's first record, ``COARSE`` of the soil's texture,
+  ``MEINF`` of the FileX; :meth:`CeresNFreeRun.soil_dyn_params`), public files only, no table read and
+  ``out=None`` allowed as with the static soil; the static series of the forcing is built but not
+  read;
 * **the nitrogen side**: the season's soil-nitrogen and organic-matter records of the FileX, the soil
   file and the fertiliser and residue tables (:func:`agrijax.sites.soil_n_inputs.soil_n_inputs`,
   :func:`agrijax.sites.soil_om_inputs.soil_om_inputs`: ``Fert_Place``, ``OM_Place``,
@@ -41,6 +47,18 @@ series on its last real day (the water side's padding, the replayed ``SOILPROP``
 :data:`N_ADDITIONS`, :data:`OM_ADDITIONS`), so nothing is applied after the season; ``forcing(n_days)``
 is the unpadded build.
 
+**The soil series on the extension days.** The extension days are real days for the nitrogen side (its
+records, the weather and the hourly weather are those days' own), not padding. The extension exists only
+with the static soil (the replay tables end with the season, so ``extend_days`` with the replay is
+refused), and on it the slot's daily soil series (:attr:`CeresNFreeRun.soil_series`: ``BD``, ``KG2PPM``,
+``OC`` beside the water side's static rows of ``soil_dyn``) and ``n_soil``'s ``BD`` and ``KG2PPM`` hold the
+soil file's static soil, built on the same days as every season day: the static form's statement for
+each real day, not the last day held. Limit: DSSAT's ``SOILDYN`` moves these values with the soil organic
+matter (and with tillage or settling), which is not computed here; the static form's measured deviation
+applies to the extension days as to the season. With ``soilprop="computed"`` the day forms the soil
+properties itself on every day (the series is built but not read). After the extension, padding holds
+the last real day.
+
 Source: DSSAT-CSM v4.8.6.0 Soil/SOIL.for:127-167, Soil/SoilUtilities/SOILDYN.for:627-711, 997, 1193-1416,
 Weather/weathr.for:147-303 (SEASINIT, the wind and dew-point defaults :283, :287), SPAM/STEMP.for:139-200,
 Plant/Generic-Pest/PEST.for:174-178, Plant/Generic-Pest/IPPROG.for:181-182, InputModule/IPSIM.for:701, BSD-3.
@@ -52,7 +70,6 @@ import dataclasses
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -60,7 +77,22 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from agrijax.io.dssat._host import on_host
 from agrijax.sites.dssat_free_run import FreeRunInputs, dssat_data_dir, treatment_key
+from agrijax.sites.soil_n_side import (
+    N_ADDITIONS,
+    N_HELD,
+    OM_ADDITIONS,
+    OM_HELD,
+    filex_option,
+    n_weather_header,
+    native_soil_n_records,
+    soil_heat_inputs,
+    soil_module_params,
+    soil_n_forcing_over,
+    soildyn_coarse,
+)
+from agrijax.sites.soil_n_side import pad_series as _pad
 
 __all__ = [
     "N_ADDITIONS",
@@ -76,35 +108,20 @@ __all__ = [
 ]
 
 #: under the data directory: the nitrogen-on water tables (the free-run builder's layout) and the
-#: daily nitrogen tables of the instrumented engine (``<key>_soil_drivers.npz``, ``<key>_soilprop_n_on.npz``)
+#: daily nitrogen tables of the instrumented engine (``<key>_soil_drivers.npz``, ``<key>_soil_props_on.npz``)
 N_ON = Path("n") / "n_on"
 N_TABLES = Path("n") / "dumps" / "tables" / "ceres_n486"
 #: the nitrogen tables the ``SOILPROP`` replay reads (``<key>_<name>.npz`` under :data:`N_TABLES`)
-REPLAY_TABLES = ("soil_drivers", "soilprop_n_on")
+REPLAY_TABLES = ("soil_drivers", "soil_props_on")
 #: the soil properties of the run (module docstring): the labelled nitrogen-on ``SOILPROP`` replay, or
-#: the soil file's static soil (a measurement)
-SOILPROPS = ("replay", "static")
-#: the soil-temperature method the nitrogen day runs (``METMP = D``; ``InputModule/IPSIM.for:701``: any
-#: code other than ``D``, ``R``, ``E`` is ``D``)
-METMP_DAY = "D"
-METMP_CODES = ("D", "R", "E")
+#: the soil file's static soil (a measurement), ``"computed"`` ``SOILDYN`` itself on the computed soil
+#: organic matter (public files only)
+SOILPROPS = ("replay", "static", "computed")
+#: the simulated crop's code (``CONTROL % CROP``) of a maize FileX, for the soil organic matter's
+#: senescence fractions (``SoilOrg`` reads the crop's ``RESCH048.SDA`` row)
+CROP_CODE = "MZ"
 #: the CERES-Maize pest coefficient file (``Data/Pest``), read for the pest refusal
 PEST_FILE = Path("Pest") / "MZCER048.PST"
-#: ``WEATHR`` SEASINIT: a dew point at or below this is missing and the day's ``TMIN`` is taken
-#: (``Weather/weathr.for:287``, ``IF (TDEW <= -90.) ...``) [degC]
-TDEW_MISSING = -90.0
-#: the ``PAR`` handed to ``HMET`` for the day's hourly weather: none (``TGROAV`` is all ``STEMP`` reads
-#: of the record; a negative value is ``HMET``'s missing ``PAR``) [mol m-2 d-1]
-PAR_NONE = -1.0
-#: the fields of the nitrogen records (:class:`~agrijax.iface.nitrogen.SoilNAdditions`,
-#: :class:`~agrijax.iface.nitrogen.SoilOmAdditions`) that are a day's addition or event: zero on a
-#: padded day (no fertiliser, urea flush or organic-matter application after the season)
-N_ADDITIONS = ("add_no3", "add_nh4", "add_urea", "add_oxu", "add_oxh4", "add_oxn3", "fert_day", "urea_flush")
-OM_ADDITIONS = ("res_day", "res_wt", "res_n", "res_frac", "restype")
-#: the fields that are a state of the season (the latest fertiliser type, the incorporation and urea
-#: switches, ``LFD10``, the season's applied matter): held on their last real day on a padded day
-N_HELD = ("fertype", "uninco", "iuon", "lfd10")
-OM_HELD = ("cum_res_wt", "cum_res_n")
 
 
 def missing_n_tables(exp: str, trno: int, data: str | os.PathLike[str]) -> list[Path]:
@@ -116,13 +133,20 @@ def missing_n_tables(exp: str, trno: int, data: str | os.PathLike[str]) -> list[
     d = Path(data)
     key = treatment_key(exp, trno)
     out = list(missing_tables(exp, trno, d / N_ON))
-    out += [p for p in (d / N_TABLES / f"{key}_{t}.npz" for t in REPLAY_TABLES) if not p.is_file()]
+    from agrijax.port.data_layout import data_name
+
+    out += [
+        p for p in (d / N_TABLES / f"{key}_{data_name(d, t)}.npz" for t in REPLAY_TABLES) if not p.is_file()
+    ]
     return out
 
 
 def _load_table(data: Path, key: str, name: str) -> dict[str, np.ndarray]:
-    """``{field: array, "date": dates}`` of the nitrogen table ``<key>_<name>.npz``."""
-    z = np.load(data / N_TABLES / f"{key}_{name}.npz", allow_pickle=False)
+    """``{field: array, "date": dates}`` of the nitrogen table ``<key>_<name>.npz`` (``name`` as
+    :func:`~agrijax.port.data_layout.data_name` maps it)."""
+    from agrijax.port.data_layout import data_name
+
+    z = np.load(data / N_TABLES / f"{key}_{data_name(data, name)}.npz", allow_pickle=False)
     out = {k[2:]: np.asarray(z[k]) for k in z.files if k.startswith("v.")}
     out["date"] = np.asarray(z["date"]).astype(np.int64)
     return out
@@ -135,89 +159,6 @@ def _rows_of(dates: np.ndarray, days: np.ndarray, what: str) -> np.ndarray:
     if missing:
         raise ValueError(f"{what}: days without a table row: {missing[:5]}")
     return np.asarray([pos[int(d)] for d in days])
-
-
-def _days_back(yrdoy: int, n: int = 1) -> int:
-    d = date(yrdoy // 1000, 1, 1) + timedelta(days=yrdoy % 1000 - 1 - n)
-    return d.year * 1000 + d.timetuple().tm_yday
-
-
-def _layers_of(rec: Any, nl: int) -> Any:
-    """``rec`` (a nitrogen record padded to ``NL`` layers) on the ``nl`` layers of the day: every field
-    whose last dim is ``n_layer`` (``n_layer+1``) cut to ``nl`` (``nl + 1``), in float64 (the records
-    hold ``REAL*4`` values, promoted exactly)."""
-    out = {}
-    for f in dataclasses.fields(rec):
-        v = getattr(rec, f.name)
-        if v is None:
-            out[f.name] = v
-            continue
-        dims = tuple(f.metadata.get("dims", ()) or ())
-        a = jnp.asarray(v)
-        if dims and dims[-1] == "n_layer":
-            a = a[..., :nl]
-        elif dims and dims[-1] == "n_layer+1":
-            a = a[..., : nl + 1]
-        out[f.name] = a.astype(jnp.float64) if jnp.issubdtype(a.dtype, jnp.floating) else a
-    return type(rec)(**out)
-
-
-def _pad(a: Any, n: int) -> jax.Array:
-    """``a`` (time axis first) over ``n`` days: the last day repeated."""
-    idx = np.minimum(np.arange(n), a.shape[0] - 1)
-    return jnp.asarray(np.asarray(a)[idx])
-
-
-def _pad_record(rec: Any, n_days: int, n: int, additions: tuple[str, ...], held: tuple[str, ...]) -> Any:
-    """A nitrogen record over ``n`` days: the fields of ``held`` hold their last real day, those of
-    ``additions`` are zero (``False``) after the ``n_days`` real days; a field in neither is refused."""
-    after = np.arange(n) >= n_days
-    out = {}
-    for f in dataclasses.fields(rec):
-        v = _pad(getattr(rec, f.name), n)
-        if f.name in additions:
-            mask = jnp.asarray(after.reshape((n,) + (1,) * (v.ndim - 1)))
-            v = jnp.where(mask, jnp.zeros_like(v), v)
-        elif f.name not in held:
-            raise ValueError(f"{type(rec).__name__}.{f.name}: neither an addition nor a held state")
-        out[f.name] = v
-    return type(rec)(**out)
-
-
-def _weather_day(path: Path, yrdoy: int) -> dict[str, float]:
-    """The weather of day ``yrdoy`` in ``path`` (``SRAD``, ``TMAX``, ``TMIN``, ``PAR``, ``TDEW``, ``WIND``
-    in ``REAL*4``; a missing column is ``-99``). A day the file does not hold reads the next record
-    (``Weather/IPWTH_alt.for``, the ``DailyWeatherCheck`` of the start day)."""
-    from agrijax.io.dssat import read_wth
-
-    df = read_wth(path, dssat_spans=True, century=(yrdoy // 1000) // 100)
-    codes = np.asarray([int(d.strftime("%Y%j")) for d in df["date"]])
-    after = np.nonzero(codes >= yrdoy)[0]
-    if not after.size:
-        raise ValueError(f"{path.name}: no weather record on or after {yrdoy}")
-    row = df.iloc[int(after[0])]
-    missing = -99.0
-
-    def col(*names: str) -> float:
-        for n in names:
-            if n in row.index and np.isfinite(float(row[n])):
-                return float(np.float32(row[n]))
-        return missing
-
-    return {
-        "srad": col("srad"), "tmax": col("tmax"), "tmin": col("tmin"), "par": col("par"),
-        "tdew": col("tdew", "dewp"), "wind": col("wind"),
-    }  # fmt: skip
-
-
-def _filex_option(x: Any, trno: int, block: str, name: str, default: str) -> str:
-    """The first letter of the simulation option ``block`` / ``name`` of treatment ``trno`` (``default``
-    for a blank or a treatment without a simulation-control level)."""
-    from agrijax.io.dssat.native_management import treatment_levels
-
-    sm = int(treatment_levels(x, trno).get("SM", 0) or 0)
-    lev = (x.get("SIMULATION CONTROLS", {}) or {}).get(sm, {}) or {}
-    return str((lev.get(block, {}) or {}).get(name, default) or default).strip().upper()[:1] or default
 
 
 def _pest_ids(pest_file: Path) -> tuple[str, ...]:
@@ -238,7 +179,7 @@ def _pest_refusal(filex: Path, x: Any, trno: int, yrplt: int, pest_file: Path) -
     row on or before planting, Plant/Generic-Pest/IPPROG.for:181-182)."""
     from agrijax.io.dssat.observed import find_observed_files, read_filet
 
-    if _filex_option(x, trno, "OPTIONS", "DISES", "N") != "Y":
+    if filex_option(x, trno, "OPTIONS", "DISES", "N") != "Y":
         return None
     _, filet = find_observed_files(filex)
     if filet is None or not filet.is_file():
@@ -256,40 +197,43 @@ def _pest_refusal(filex: Path, x: Any, trno: int, yrplt: int, pest_file: Path) -
     )
 
 
-def n_weather_header(
-    filex: str | os.PathLike[str],
-    trno: int,
-    out: str | os.PathLike[str] | None,
-    *,
-    engine: str | os.PathLike[str],
-) -> tuple[Path, dict[str, Any]]:
-    """The weather file of the run and its header (``LAT``, ``TAV``, ``AMP``, ``REFHT``, ``WNDHT``, from
-    ``read_wth(path, dssat_spans=True).attrs["site"]``): with a run directory ``out`` the file the run
-    read (``WEATHERW`` of its ``DSSAT48.INP``, in the engine's ``example_data/Weather``); without one the
-    file the native water side takes from the FileX (``<WSTA><YY>01.WTH`` of the simulation start's
-    year, :func:`~agrijax.io.dssat.native_crop.weather_file_name`)."""
-    from agrijax.io.dssat import read_filex, read_wth
-    from agrijax.io.dssat.native_crop import season_start, weather_file_name
-    from agrijax.io.dssat.native_management import treatment_levels
-
-    wdir = Path(engine) / "example_data" / "Weather"
-    if out is not None:
-        text = (Path(out) / "DSSAT48.INP").read_text(errors="replace").splitlines()
-        path = wdir / next(ln.split()[1] for ln in text if ln.startswith("WEATHERW"))
-    else:
-        x = read_filex(Path(filex))
-        fl = x["FIELDS"][int(treatment_levels(x, trno)["FL"])]
-        path = wdir / weather_file_name(str(fl["WSTA"]), season_start(x, trno) // 1000)
-    return path, dict(read_wth(path, dssat_spans=True).attrs["site"])
-
-
 class _SoilProp(NamedTuple):
     """The soil properties the soil modules read beside the day soil of the water side: ``BD`` at the
-    phase ``soil`` and ``KG2PPM`` at ``soil_integr`` (``[days, layers]``) and the SEASINIT soil."""
+    phase ``soil`` and ``KG2PPM`` at ``soil_integr`` (``[days, layers]``) and the SEASINIT soil; and
+    the record PS1 at the INTEGR exit of each day (``series``, the slot's daily series: every field the
+    nitrogen-on ``SOILPROP`` table holds, :func:`_integr_series`) and ``BD``, ``KG2PPM``, ``OC`` of the
+    season's first record (``first``, ``[layers]``)."""
 
     bd: jax.Array
     kg2ppm_integr: jax.Array
     seasinit: dict[str, jax.Array]
+    series: dict[str, np.ndarray]
+    first: dict[str, np.ndarray]
+
+
+#: the fields of the record PS1 the nitrogen-on ``SOILPROP`` table can hold, layered and scalar
+_SP_LAYERED = ("dlayr", "ds", "ll", "dul", "sat", "swcn", "bd", "kg2ppm", "oc")
+_SP_SCALAR = ("cn", "swcon")
+
+
+def _integr_series(
+    sp: Mapping[str, np.ndarray], sd: Mapping[str, np.ndarray], at_sp: Any, at: Any, nl: int, oc: Any
+) -> dict[str, np.ndarray]:
+    """The record PS1 at the INTEGR exit of each day from the nitrogen-on ``SOILPROP`` table ``sp``
+    (rows ``at_sp``): every field the table holds. Where it holds no ``BD``, the soil drivers' ``SP_BD``
+    of the next day's RATE row (the INTEGR row of day t is the RATE row of day t + 1); where it holds
+    no ``OC``, the soil's ``oc`` every day."""
+    n_rows = int(np.asarray(sp["date"]).shape[0])
+    out = {k: np.asarray(sp[k.upper()], np.float64)[at_sp, ..., :nl] for k in _SP_LAYERED if k.upper() in sp}
+    for k in _SP_SCALAR:
+        if k.upper() in sp:
+            out[k] = np.asarray(sp[k.upper()], np.float64).reshape(n_rows, -1)[at_sp, 0]
+    if "bd" not in out:
+        nxt = np.minimum(np.asarray(at) + 1, int(np.asarray(sd["date"]).shape[0]) - 1)
+        out["bd"] = np.asarray(sd["SP_BD"], np.float64)[nxt, ..., :nl]
+    if "oc" not in out:
+        out["oc"] = np.broadcast_to(np.asarray(oc, np.float64)[..., :nl], (len(at_sp), nl)).copy()
+    return out
 
 
 def _static_kg2ppm(bd: Any, dlayr: Any) -> np.ndarray:
@@ -311,14 +255,17 @@ def _soilprop(
     tables: Mapping[str, Mapping[str, np.ndarray]] | None = None,
     site: Any = None,
     bd: Any = None,
+    oc: Any = None,
 ) -> _SoilProp:
-    """The soil properties of ``days`` on ``nl`` layers (module docstring)."""
+    """The soil properties of ``days`` on ``nl`` layers (module docstring). ``oc``: the soil's ``OC``
+    (``SLOC``, the SEASINIT value of the record; the static soil's every day; ``None``: 0)."""
     n = int(np.asarray(days).shape[0])
+    oc = np.zeros(nl) if oc is None else oc
     if soilprop == "replay":
         assert tables is not None
-        sd, sp = tables["soil_drivers"], tables["soilprop_n_on"]
+        sd, sp = tables["soil_drivers"], tables["soil_props_on"]
         at = _rows_of(sd["date"], days, f"{key} soil_drivers")
-        at_sp = _rows_of(sp["date"], days, f"{key} soilprop_n_on")
+        at_sp = _rows_of(sp["date"], days, f"{key} soil_props_on")
         lay = lambda t, k, i: jnp.asarray(np.asarray(t[k], np.float64)[i, ..., :nl])  # noqa: E731
         i0 = int(at_sp[0])
         row0 = lambda k: jnp.asarray(np.asarray(sp[k], np.float64)[i0, :nl])  # noqa: E731
@@ -327,13 +274,36 @@ def _soilprop(
             "bd": jnp.asarray(np.asarray(sd["SP_BD"], np.float64)[int(at[0]), :nl]), "ll": row0("LL"),
             "dul": row0("DUL"),
         }  # fmt: skip
-        return _SoilProp(bd=lay(sd, "SP_BD", at), kg2ppm_integr=lay(sp, "KG2PPM", at_sp), seasinit=seasinit)
+        # the record at the INTEGR exit: the nitrogen-on SOILDYN tables (the first record: SOIL's
+        # drivers of the first day, the soil's OC)
+        tab = lambda t, k, i: np.asarray(t[k], np.float64)[i, ..., :nl]  # noqa: E731
+        series = _integr_series(sp, sd, at_sp, at, nl, oc)
+        # (no SP_KG2PPM in the drivers: the record forms it from BD and DLAYR)
+        i0d = int(at[0])
+        first = {k: tab(sd, f"SP_{k.upper()}", i0d) for k in ("bd", "kg2ppm") if f"SP_{k.upper()}" in sd}
+        first["oc"] = np.asarray(oc, np.float64)[..., :nl]
+        return _SoilProp(
+            bd=lay(sd, "SP_BD", at),
+            kg2ppm_integr=lay(sp, "KG2PPM", at_sp),
+            seasinit=seasinit,
+            series=series,
+            first=first,
+        )
+    from agrijax.models.day_dssat486 import dssat_soil_values
+    from agrijax.sites.dssat_free_run import SOIL_VALUES
+
     f64 = lambda v: np.asarray(v, np.float64)[..., :nl]  # noqa: E731
-    b = f64(bd)
+    # the record's values under the water side's soil-value convention (the thickness the record
+    # carries, :meth:`FreeRunInputs.soil_record`), KG2PPM formed from them
+    conv = lambda v: np.asarray(dssat_soil_values(f64(v), SOIL_VALUES), np.float64)  # noqa: E731
+    b = conv(bd)
     tile = lambda v: jnp.asarray(np.broadcast_to(v, (n, nl)).copy())  # noqa: E731
     seasinit = {k: jnp.asarray(f64(getattr(site, k))) for k in ("ds", "dlayr", "ll", "dul")}
     seasinit["bd"] = jnp.asarray(b)
-    return _SoilProp(bd=tile(b), kg2ppm_integr=tile(_static_kg2ppm(b, f64(site.dlayr))), seasinit=seasinit)
+    k2 = _static_kg2ppm(b, conv(site.dlayr))
+    first = {"bd": b, "kg2ppm": k2, "oc": conv(oc)}
+    series = {k: np.broadcast_to(v, (n, nl)).copy() for k, v in first.items()}
+    return _SoilProp(bd=tile(b), kg2ppm_integr=tile(k2), seasinit=seasinit, series=series, first=first)
 
 
 @dataclass
@@ -353,6 +323,36 @@ class CeresNFreeRun:
     #: the replay tables read (``soilprop="replay"``; empty for the static soil)
     tables: dict[str, dict[str, np.ndarray]] = field(default_factory=dict, repr=False)
     notes: dict[str, Any] = field(default_factory=dict)
+    #: the record PS1 at the INTEGR exit of each day from the nitrogen-on tables (``[days, ...]``; the
+    #: water side's series where empty) and ``BD``, ``KG2PPM``, ``OC`` of the season's first record
+    soil_series: dict[str, np.ndarray] = field(default_factory=dict, repr=False)
+    soil_first: dict[str, np.ndarray] = field(default_factory=dict, repr=False)
+    #: ``soilprop="computed"``: ``COARSE`` of the layers (``coarse``) and ``MEINF`` (``meinf``) of the
+    #: baseline of ``SOILDYN`` (:meth:`soil_dyn_params`); empty for the series forms (``soildyn`` is the
+    #: water side's replay flag)
+    soildyn_base: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @property
+    def soilprop(self) -> str:
+        """The soil properties of the run: ``"replay"``, ``"static"`` or ``"computed"``."""
+        return str(self.notes.get("soilprop", "replay"))
+
+    @property
+    def soilprop_form(self) -> str:
+        """The day's form of the soil properties (``soilprop`` of
+        :func:`~agrijax.models.day_dssat486_n.day_dssat486_n`): ``"computed"`` or ``"series"``."""
+        return "computed" if self.soilprop == "computed" else "series"
+
+    def soil_dyn_params(self) -> Any:
+        """The baseline of ``SOILDYN`` (``soilprop="computed"``): the season's first record
+        (:meth:`soil_record`, the soil as ``SOILDYN`` holds it after RUNINIT), ``COARSE``, ``MEINF``,
+        the record stored as ``REAL*4`` (the reference's ``SOILPROP``)."""
+        from agrijax.processes.soil_dyn import SoilDynParams
+
+        if not self.soildyn_base:
+            raise ValueError(f"{self.key}: soilprop={self.soilprop!r} has no SOILDYN baseline")
+        b = self.soildyn_base
+        return SoilDynParams.of_record(self.soil_record(), coarse=b["coarse"], meinf=b["meinf"], real4=True)
 
     # the water side's attributes (the run object interface of the day simulators)
     @property
@@ -433,31 +433,28 @@ class CeresNFreeRun:
         from agrijax.models.day_dssat486_n import n_day_params
 
         x = self.x
+        sd = self.soil_dyn_params() if self.soilprop == "computed" else None
         return n_day_params(
             x.site, x.params_crop, ksevap=x.ksevap, ktrans=x.ksevap if x.ktrans is None else x.ktrans,
-            c4=bool(x.c4), **self.soil_params,
+            c4=bool(x.c4), soil_dyn=sd, **self.soil_params,
         )  # fmt: skip
 
     def forcing(self, n: int | None = None) -> dict[str, Any]:
         """The day's global forcing over ``n >= n_days`` days (default the season): the water side's
-        (:meth:`FreeRunInputs.forcing`), ``n_soil`` and ``hourly``; the extension's real days first
-        (:attr:`n_ext`), then on the padded days the state-like series hold their last real day and
-        the additions are zero (module docstring)."""
+        (:meth:`FreeRunInputs.forcing`) with the slot's daily series from :attr:`soil_series`,
+        ``n_soil`` and ``hourly``; the extension's real days first (:attr:`n_ext`), then on the padded
+        days the state-like series hold their last real day and the additions are zero (module
+        docstring: what the slot's series holds on the extension days)."""
+        from agrijax.processes.soil_dyn import REPLAY_FORCING
+
         n = self.n_days if n is None else int(n)
         if n < self.n_days:
             raise ValueError(f"{self.key}: cannot pad a {self.n_days}-day season to {n} days")
         nd = self.n_days + min(n - self.n_days, self.n_ext)  # the real days of the n
         f = self.x.forcing(n)
-        ns = self.n_soil
-        f["n_soil"] = ns.replace(
-            yrdoy=_pad(ns.yrdoy, n),
-            doy=_pad(ns.doy, n),
-            bd=_pad(ns.bd, n),
-            kg2ppm_integr=_pad(ns.kg2ppm_integr, n),
-            additions=_pad_record(ns.additions, nd, n, N_ADDITIONS, N_HELD),
-            om_additions=_pad_record(ns.om_additions, nd, n, OM_ADDITIONS, OM_HELD),
-        )
-        f["hourly"] = jax.tree.map(lambda a: _pad(a, n), self.hourly)
+        sd = f[REPLAY_FORCING]
+        f[REPLAY_FORCING] = sd.replace(**{k: jnp.asarray(_pad(v, n)) for k, v in self.soil_series.items()})
+        f["n_soil"], f["hourly"] = soil_n_forcing_over(self.n_soil, self.hourly, nd, n)
         return f
 
     def simulate(self, cultivar: Mapping[str, float] | None = None, *, pad_days: int = 0) -> dict[str, Any]:
@@ -479,12 +476,17 @@ class CeresNFreeRun:
         p = self.x.part.with_cultivar(p0, cultivar) if cultivar else p0
         n = self.n_days + int(pad_days)
         out = run_sites(  # the cached model: its compiled runner is reused for the same shapes
-            n_model(self.mesev),
+            n_model(self.mesev, self.soilprop_form),
             stack_trees([p]),
             stack_trees([self.forcing(n)]),
             stack_trees([self.state(p0)]),
         )
         return {k: jax.tree.map(lambda a: np.asarray(a)[0], v) for k, v in out.items()}
+
+    def soil_record(self) -> Any:
+        """The season's first record PS1: the water side's (:meth:`FreeRunInputs.soil_record`) with
+        ``BD``, ``KG2PPM`` and ``OC`` of :attr:`soil_first`."""
+        return _record_with(self.x.soil_record(), self.soil_first)
 
     def state(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """The morning state of the first day: the water side's soil, the crop with nitrogen on and the
@@ -494,28 +496,42 @@ class CeresNFreeRun:
 
         p = self.params() if params is None else params
         soil = self.x.soil_state(p)
+        soil["bucket"] = soil["bucket"].replace(soil_prop=self.soil_record())
         return n_initial_state(
             crop=CeresMaizeNState.initial(p["crop"], 1, nitrogen=True), **soil, soil_n="computed", params=p,
-            seasinit=self.seasinit,
+            seasinit=self.seasinit, soilprop=self.soilprop_form,
         )  # fmt: skip
 
 
-_N_MODELS: dict[str, Any] = {}
+_N_MODELS: dict[tuple[str, str], Any] = {}
 
 
-def n_model(mesev: str) -> Any:
-    """The compiled nitrogen day (``soil_n="computed"``) with the daily outputs of
+def n_model(mesev: str, soilprop: str = "series") -> Any:
+    """The compiled nitrogen day (``soil_n="computed"``, the soil properties ``soilprop``: the slot's
+    series or ``SOILDYN`` computed) with the daily outputs of
     :func:`~agrijax.models.day_dssat486_n.n_day_outputs`, for the soil evaporation ``mesev``; one per
-    ``mesev``, kept (its compiled runner is reused for the same shapes)."""
+    ``(mesev, soilprop)``, kept (its compiled runner is reused for the same shapes)."""
     from agrijax.models.day_dssat486_n import N_SLOT, day_dssat486_n, n_day_outputs, n_day_processes
 
-    if mesev not in _N_MODELS:
-        _N_MODELS[mesev] = day_dssat486_n(N_SLOT, soil_n="computed").compile(
-            n_day_processes(N_SLOT, mesev=mesev, soil_n="computed"),
-            outputs=n_day_outputs(N_SLOT, soil_n="computed"),
+    key = (mesev, soilprop)
+    if key not in _N_MODELS:
+        _N_MODELS[key] = day_dssat486_n(N_SLOT, soil_n="computed", soilprop=soilprop).compile(
+            n_day_processes(N_SLOT, mesev=mesev, soil_n="computed", soilprop=soilprop),
+            outputs=n_day_outputs(N_SLOT, soil_n="computed", soilprop=soilprop),
             exact_lags=True,
         )
-    return _N_MODELS[mesev]
+    return _N_MODELS[key]
+
+
+def _record_with(record: Any, extra: Mapping[str, Any]) -> Any:
+    """``record`` (PS1) with the fields of ``extra`` (``bd``, ``kg2ppm``, ``oc``) and ``POROS`` formed
+    again (:func:`~agrijax.processes.soil_dyn.soil_record`)."""
+    from agrijax.processes.soil_dyn import soil_record
+
+    keep = ("dlayr", "ds", "ll", "dul", "sat", "swcn", "cn", "swcon")
+    kw: dict[str, Any] = {k: getattr(record, k) for k in keep}
+    kw.update({k: jnp.asarray(v) for k, v in extra.items()})
+    return soil_record(**kw)
 
 
 def _water_side(
@@ -533,10 +549,10 @@ def _water_side(
 
     key = treatment_key(fx.stem, trno)
     nat = free_run_inputs(fx, trno, out, engine=engine, source="native", extend_days=int(extend_days))
-    if soilprop == "static":
+    if soilprop in ("static", "computed"):
         if nat.soildyn:
             raise ValueError(f"{key}: the native inputs carry a SOILPROP replay")
-        return dataclasses.replace(nat, notes={**nat.notes, "soilprop": "static"})
+        return dataclasses.replace(nat, notes={**nat.notes, "soilprop": soilprop})
     assert data is not None and out is not None
     tab = free_run_inputs(fx, trno, out, data / N_ON, engine=engine, source="tables")
     if not np.array_equal(nat.days, tab.days):
@@ -544,11 +560,12 @@ def _water_side(
     notes = {**nat.notes, "soilprop": "replay"}
     if not tab.soildyn:
         return dataclasses.replace(nat, notes=notes)
-    soil = {k: v for k, v in tab.series.items() if k.startswith("soil_") or k == "dlayr_end"}
+    soil = {k: v for k, v in tab.series.items() if k.startswith(("soil_", "sd_"))}
     notes.update(soildyn_replay=True, soilprop_replay="nitrogen-on SOILDYN tables")
     return dataclasses.replace(nat, soildyn=True, series={**nat.series, **soil}, notes=notes)
 
 
+@on_host()
 def ceres_n_free_run_inputs(
     filex: str | os.PathLike[str],
     trno: int,
@@ -565,29 +582,17 @@ def ceres_n_free_run_inputs(
     (:func:`~agrijax.sites.dssat_free_run.run_reference` with ``nitrogen=True``); ``data``: the data
     directory with the nitrogen-on tables (``"replay"``; not read for ``"static"``); ``engine``: the
     DSSAT root (``example_data``, the genotype and standard data, the pest file); ``soilprop``:
-    ``"replay"`` (the labelled nitrogen-on ``SOILPROP`` replay) or ``"static"`` (the soil file's
-    static soil, a measurement; ``out=None`` allowed); ``extend_days``: real days after the season
-    (static soil only; :attr:`CeresNFreeRun.n_ext`, fewer when the weather file ends earlier). Raises
+    ``"replay"`` (the labelled nitrogen-on ``SOILPROP`` replay), ``"static"`` (the soil file's
+    static soil, a measurement; ``out=None`` allowed) or ``"computed"`` (``SOILDYN`` in the day, public
+    files only; ``out=None`` allowed); ``extend_days``: real days after the season
+    (static or computed soil only; :attr:`CeresNFreeRun.n_ext`, fewer when the weather file ends
+    earlier). Raises
     :class:`FileNotFoundError` naming the missing nitrogen-on files (:func:`missing_n_tables`),
     :class:`ValueError` when the native days are not the tables' days, :class:`NotImplementedError`
     for a treatment the nitrogen day does not run (observed pest damage, ``METMP`` other than ``D``,
     an unported nitrogen input)."""
-    from agrijax.forcing.dssat_hourly import dssat_hourly_weather, hourly_geometry
-    from agrijax.forcing.dssat_weather import DSSAT486_WEATHER
     from agrijax.io.dssat import read_filex
-    from agrijax.io.dssat.native_management import switches, treatment_levels
-    from agrijax.io.dssat.native_soil import find_soil_profile, native_soil
-    from agrijax.models.day_dssat486_n_adapters import (
-        NSoilForcing,
-        NSoilSeasinit,
-        stemp_seasinit_weather,
-        stemp_tav_tamp,
-    )
-    from agrijax.processes.soil_heat.stemp import SoilTempParams
-    from agrijax.processes.soil_om.state import SoilOmParams
-    from agrijax.processes.solutes.state import SolutesParams
-    from agrijax.sites.soil_n_inputs import soil_n_inputs
-    from agrijax.sites.soil_om_inputs import soil_om_inputs
+    from agrijax.models.day_dssat486_soil_n_adapters import NSoilForcing, NSoilSeasinit
 
     fx = Path(filex)
     eng = Path(engine)
@@ -620,72 +625,52 @@ def ceres_n_free_run_inputs(
     why = _pest_refusal(fx, xf, trno, yrplt, pst) if pst.is_file() else None
     if why:
         raise NotImplementedError(f"{key}: {why}")
-    fl = xf["FIELDS"][int(treatment_levels(xf, trno)["FL"])]
-    prof = find_soil_profile(str(fl["ID_SOIL"]).strip(), [fx.parent, eng / "example_data" / "Soil"])
-    soil = native_soil(prof, switches(xf, trno).mesol)
-    sdata = std / "StandardData"
-    dl = [int(d) for d in days]
-    n_ini, n_add = soil_n_inputs(
-        fx, trno, prof, soil, days=dl, fertilizer_file=sdata / "FERCH048.SDA", dtype=jnp.float32
+    rec = native_soil_n_records(
+        fx, xf, trno, days=days, nl=nl, engine=eng, standard_data=std / "StandardData", crop=CROP_CODE
     )
-    om_ini, om_add = soil_om_inputs(
-        fx, trno, prof, soil, days=dl, residue_file=sdata / "RESCH048.SDA",
-        fertilizer_file=sdata / "FERCH048.SDA", dtype=jnp.float32,
-    )  # fmt: skip
-    n_ini, n_add, om_ini, om_add = (_layers_of(r, nl) for r in (n_ini, n_add, om_ini, om_add))
+    om_ini = rec.om_initial
     tables: dict[str, dict[str, np.ndarray]] = {}
     if replay:
         assert data_dir is not None
         tables = {t: _load_table(data_dir, key, t) for t in REPLAY_TABLES}
-        props = _soilprop("replay", days, nl, key, tables=tables)
+        props = _soilprop("replay", days, nl, key, tables=tables, oc=om_ini.oc)
     else:
-        props = _soilprop("static", days, nl, key, site=x.site, bd=om_ini.bd)
+        props = _soilprop("static", days, nl, key, site=x.site, bd=om_ini.bd, oc=om_ini.oc)
+    base: dict[str, Any] = {}
+    if soilprop == "computed":  # the SOILDYN baseline: COARSE of the layers and MEINF of the treatment
+        from agrijax.io.dssat.native_management import switches
+
+        base = {"coarse": soildyn_coarse(fx, xf, trno, engine=eng, nl=nl), "meinf": switches(xf, trno).infil}
     doy = days % 1000
     n_soil = NSoilForcing(
         yrdoy=jnp.asarray(days, jnp.int32), doy=jnp.asarray(doy, jnp.float64), bd=props.bd,
-        kg2ppm_integr=props.kg2ppm_integr, additions=n_add, om_additions=om_add,
+        kg2ppm_integr=props.kg2ppm_integr, additions=rec.n_additions, om_additions=rec.om_additions,
     )  # fmt: skip
-    wpath, site = n_weather_header(fx, trno, run_dir, engine=eng)
-    xlat = float(site.get("LAT", 0.0))
-    tav, tamp = stemp_tav_tamp(site.get("TAV"), site.get("AMP"))
-    refht = site.get("REFHT")
-    windht = site.get("WNDHT")
     s = x.series
     if ext is not None:
         s = {
             k: np.concatenate([np.asarray(s[k]), np.asarray(ext[k])])
             for k in ("tmax_w", "tmin_w", "srad", "wind_run")
         }
-    geom = hourly_geometry(doy, xlat, refht, windht)
-    f64 = lambda v: jnp.asarray(np.asarray(v, np.float64))  # noqa: E731
-    tmin = f64(s["tmin_w"])
-    hourly = dssat_hourly_weather(
-        geom, f64(s["tmax_w"]), tmin, f64(s["srad"]), jnp.full_like(tmin, PAR_NONE), tmin, f64(s["wind_run"])
-    )
-    start = _days_back(int(days[0]))
-    w0 = _weather_day(wpath, start)
-    wx0 = stemp_seasinit_weather(
-        start_doy=start % 1000, next_doy=int(doy[0]), xlat=xlat, tmax=w0["tmax"], tmin=w0["tmin"],
-        srad=w0["srad"], par=w0["par"], tdew=w0["tdew"] if w0["tdew"] > TDEW_MISSING else w0["tmin"],
-        windsp=w0["wind"] if w0["wind"] > 0.0 else DSSAT486_WEATHER.wind_default, refht=refht, windht=windht,
-        dtype=jnp.float64,
+    # the maize day has no STEMP of its own and CERES-Maize reads no hourly PAR
+    heat = soil_heat_inputs(
+        fx, xf, trno, key=key, days=days, series=s, run_dir=run_dir, engine=eng, site=x.site,
+        bd=props.seasinit["bd"], par=None,
     )  # fmt: skip
-    seasinit = NSoilSeasinit(**props.seasinit, weather=wx0)
-    metmp = _filex_option(xf, trno, "METHODS", "METMP", METMP_DAY)
-    if metmp not in METMP_CODES:
-        metmp = METMP_DAY
-    if metmp != METMP_DAY:
-        raise NotImplementedError(f"{key}: METMP {metmp} (the nitrogen day runs STEMP with METMP = D)")
-    st = x.site
-    heat = SoilTempParams(
-        ds=f64(st.ds), dlayr=f64(st.dlayr), bd=jnp.asarray(seasinit.bd), ll=f64(st.ll), dul=f64(st.dul),
-        xlat=jnp.asarray(xlat, jnp.float64), tav=jnp.asarray(tav, jnp.float64),
-        tamp=jnp.asarray(tamp, jnp.float64), water=True, method=METMP_DAY,
-    )  # fmt: skip
-    soil_params = {
-        "solutes": SolutesParams(initial=n_ini),
-        "soil_om": SoilOmParams(initial=om_ini, n_initial=n_ini),
-        "soil_heat": heat,
-    }
+    hourly = heat.hourly
+    seasinit = NSoilSeasinit(**props.seasinit, weather=heat.weather0)
+    soil_params = soil_module_params(rec, heat.params)
+    wpath = heat.weather_file
     notes = {"soilprop": soilprop, "weather_file": str(wpath)}
-    return CeresNFreeRun(x, soil_params, n_soil, hourly, seasinit, tables, notes)
+    return CeresNFreeRun(
+        x,
+        soil_params,
+        n_soil,
+        hourly,
+        seasinit,
+        tables,
+        notes,
+        soil_series=props.series,
+        soil_first=props.first,
+        soildyn_base=base,
+    )

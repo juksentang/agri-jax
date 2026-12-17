@@ -1,11 +1,27 @@
 """Nitrogen records of the DSSAT-CSM nitrogen day: PN4 crop tissue nitrogen, PN5 soil organic matter
-nitrogen flux and carbon, PN6 crop nitrogen factors, PN7 soil mineral nitrogen concentrations.
+nitrogen flux and carbon, PN6 crop nitrogen factors, PN7 soil mineral nitrogen concentrations, PN8
+plant-available mineral nitrogen at the soil nitrogen RATE.
 
 These are the records the DSSAT-CSM v4.8.6.0 CERES soil and plant nitrogen exchange needs beyond the
 post-M3 ports of :data:`agrijax.iface.contract.PORTS` (P18-P22, defined in :mod:`agrijax.iface.crop`
 and :mod:`agrijax.iface.soil` and only imported here, never redefined). No process lives here; the
 producers and consumers are the entries named below. Consumers import the records from this module
 (``from agrijax.iface.nitrogen import CropTissueN``).
+
+**PN4 and PN6 are internal to CERES-Maize.** Their producer and readers are all CERES-Maize's: the
+crop's tissue nitrogen as ``MZ_GROSUB`` sees it before growth (PN4) and the ``MZ_NFACTO`` factors and
+``NPOOL`` intermediates (PN6) pass between the crop's own blocks within one day. The soil side
+neither writes nor reads them; another crop's nitrogen day does not carry them (it has its own
+records, or none). They are records here, not module state, so that the CERES-Maize nitrogen factor
+(:mod:`agrijax.processes.crop.ceres_maize.nfacto`) stays a swappable producer of P10, as the replay
+is. The soil side's records are PN5, PN7, PN8 and P18-P22.
+
+**Other crops.** The soil side (:mod:`agrijax.iface.contract.dssat_day_soil_n`) is shared; a crop's
+day contributes its rows and its part of each shared port
+(:class:`~agrijax.iface.contract.dssat_day_soil_n.CropPortPart`,
+:func:`~agrijax.iface.contract.dssat_day_soil_n.soil_n_day_table`). The harvest residue ``HARVRES``
+enters the CERES organic matter only at the next season's initialisation (``SoilOrg.for:262-265``,
+``SoilOrg_init(..., HARVRES, PREV_CROP, ...)``), not within the season.
 
 Port table of the nitrogen day: per port its id, record and path, the producer (``from``) and each
 consumer with its phase (``to``; ``same day``: read after the producer on the same day; ``lag 1``:
@@ -113,6 +129,7 @@ __all__ = [
     "SoilNAdditions",
     "SoilNConc",
     "SoilNInitial",
+    "SoilNPlant",
     "SoilOmAdditions",
     "SoilOmInitial",
     "SomNFlux",
@@ -391,6 +408,43 @@ class SoilNConc(State):
         """No mineral nitrogen (and a zero conversion factor: a padded layer)."""
         z = jnp.zeros((n_layer,), dtype=_dtype(dtype))
         return cls(no3_ppm=z, nh4_ppm=z, kg2ppm=z)
+
+
+# ------------------------------------------------------ PN8 plant-available N at the soil RATE
+class SoilNPlant(State):
+    """Plant-available mineral nitrogen of the DSSAT layers as the soil nitrogen RATE leaves it (PN8,
+    ``iface.soil_n_plant``): ``NO3_plant = (SNO3 + DLTSNO3) KG2PPM`` and ``NH4_plant = (SNH4 + DLTSNH4)
+    KG2PPM`` (``S/Inorganic_N/SOILNI.for:873-876``, after the day's uptake is subtracted, :351-352, and
+    the day's changes are formed). ``LAND`` hands these to ``PLANT`` at RATE
+    (``CSM_Main/LAND.for:342``); at INTEGR and SEASINIT ``SoilNi`` sets them to the concentrations
+    ``NO3``, ``NH4`` (``SOILNI.for:998-999``), which are PN7's ``no3_ppm``, ``nh4_ppm``, so a crop
+    reading them at INTEGR reads PN7. The record is valid only from its producer to the crop's RATE
+    of the same day: it keeps the RATE value afterwards, which is not DSSAT's value after INTEGR.
+
+    Written by ``solutes.plant_n`` (:mod:`agrijax.processes.solutes.plant_n`) right after
+    ``solutes.rate``, only in a day whose crop reads it at RATE: the CERES-Maize day reads none and
+    has no such entry. A crop whose nitrogen uptake runs at INTEGR reads PN7."""
+
+    no3_plant_ppm: Array = field(
+        unit="mg kg-1",
+        description="nitrate nitrogen concentration available to the plant at the soil RATE",
+        fortran_name="NO3_plant",
+        dims=_L,
+        grid=_LAYERS,
+    )
+    nh4_plant_ppm: Array = field(
+        unit="mg kg-1",
+        description="ammonium nitrogen concentration available to the plant at the soil RATE",
+        fortran_name="NH4_plant",
+        dims=_L,
+        grid=_LAYERS,
+    )
+
+    @classmethod
+    def zeros(cls, n_layer: int, dtype: Any = None) -> SoilNPlant:
+        """No mineral nitrogen."""
+        z = jnp.zeros((n_layer,), dtype=_dtype(dtype))
+        return cls(no3_plant_ppm=z, nh4_plant_ppm=z)
 
 
 # ----------------------------------------------------------------- inputs of the soil nitrogen

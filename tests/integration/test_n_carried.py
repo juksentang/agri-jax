@@ -1,7 +1,7 @@
 """lag tests of the nitrogen day: every lag of
 :data:`~agrijax.iface.contract.dssat_day_n.N_DAY_LAGS` beyond the maize day's nine (whose lags are
 checked by the maize day's tests) on the per-call dumps of the instrumented DSSAT-CSM v4.8.6.0 (per-call dumps,
-the dump set; ``$AGRI_JAX_DATA/n/dumps/rn1/<key>/<ROUTINE>/``).
+the dump set; ``$AGRI_JAX_DATA/n/dumps/routines/<key>/<ROUTINE>/``).
 
 * ``crops.<slot>.n_uptake`` <- ``crops.<slot>.roots.rlv`` (``MZ_GROSUB`` calls ``MZ_NUPTAK`` at
   MZ_GROSUB.for:1771 before ``MZ_ROOTGR`` updates ``RLV``, MZ_CERES.for:661 before :740): the ``RLV``

@@ -1,7 +1,7 @@
 """DSSAT ``STEMP`` / ``SOILT`` (``agrijax.processes.soil_heat``) against DSSAT-CSM v4.8.6.0.
 
 * **(b) dump test**: every ``STEMP`` call (``SEASINIT`` and ``RATE``) of the runs of the instrumented
-  engine that dump every call (``dumps/tables/cropgro486/cases/STEMP/<EXP>_t<NN>.npz``, 17
+  engine that dump every call (``dumps/tables/soil_temp_runs/cases/STEMP/<EXP>_t<NN>.npz``, 17
   treatments, the water-off UCEA7701 t1 among them): fed the dumped entry (soil, ``SW``, weather,
   the ``SAVE``d ``TMA``, ``ATOT``, ``TDL``), the port gives the dumped exit ``ST``, ``SRFTEMP``,
   ``TMA``, ``ATOT``, ``TDL`` and, at ``SEASINIT``, the saved ``DSMID`` and ``CUMDPT`` to REAL*4
@@ -40,6 +40,7 @@ import numpy as np
 import pytest
 
 from agrijax.iface.surface import DssatSoilTemperature, SoilAlbedo
+from agrijax.port.data_layout import data_path
 from agrijax.processes.soil_heat import (
     SoilTempParams,
     SoilTempState,
@@ -53,11 +54,11 @@ pytestmark = pytest.mark.allow_skip(reason="needs the DSSAT reference runs and d
 
 F32_REL = 2e-6
 F32 = np.float32
-TABLES = Path("dumps") / "tables" / "cropgro486"
+TABLES = "dumps/tables/soil_temp_runs"
 #: data layout of the reference runs: the treatment sets, the plain runs' outputs, the experiments
-SETS = Path("c1") / "sets" / "sets.json"
-REF_RUNS = Path("c1") / "ref_n_off"
-EXPERIMENTS = Path("c1") / "exp"
+SETS = "soil_temp_runs/sets.json"
+REF_RUNS = "soil_temp_runs/ref_n_off"
+EXPERIMENTS = "soil_temp_runs/exp"
 #: keys in :data:`SETS`: the replay set (183 treatments), its water-off runs, its water-on runs with
 #: a printed ``SoilTemp.OUT`` (176)
 REPLAY_SET, WATER_OFF_SET, PRINTED_SET = "A_R", "water_off", "soiltemp"
@@ -105,7 +106,7 @@ def _compare(tag: str, got: Any, want: Any, var: str, bad: list[str], steps: dic
 
 
 def test_stemp_dumps(data_dir: Path) -> None:
-    d = data_dir / TABLES / "cases" / "STEMP"
+    d = data_path(data_dir, TABLES) / "cases" / "STEMP"
     files = sorted(d.glob("*.npz")) if d.is_dir() else []
     if not files:
         pytest.skip(f"no STEMP dumps under {d}")
@@ -161,7 +162,7 @@ def test_stemp_dumps(data_dir: Path) -> None:
 
 # ------------------------------------------------------------------------------ (d) SoilTemp.OUT
 def _sets(data_dir: Path) -> dict[str, Any]:
-    p = data_dir / SETS
+    p = data_path(data_dir, SETS)
     if not p.is_file():
         pytest.skip(f"no treatment sets at {p}")
     return json.loads(p.read_text())
@@ -334,7 +335,7 @@ def _replay(data_dir: Path) -> list[dict[str, Any]]:
     from agrijax.forcing.dssat_weather import DSSAT486_WEATHER, hourly_mean_temperature
     from agrijax.port import dumps
 
-    root = data_dir / TABLES
+    root = data_path(data_dir, TABLES)
     sets = _sets(data_dir)
     keys = sets[REPLAY_SET]
     tables = ("spam", STEMP_IN)
@@ -346,8 +347,8 @@ def _replay(data_dir: Path) -> list[dict[str, Any]]:
         pytest.skip(f"no {' / '.join(tables)} tables under {root}")
     soil_dirs = _soil_dirs()
     hourly = _hourly_module()
-    exps = data_dir / EXPERIMENTS
-    ref = data_dir / REF_RUNS
+    exps = data_path(data_dir, EXPERIMENTS)
+    ref = data_path(data_dir, REF_RUNS)
     water_off = set(sets[WATER_OFF_SET])
     rate = jax.jit(stemp_dssat486)
     records: list[dict[str, Any]] = []
@@ -471,8 +472,8 @@ def test_printed_soil_temperature(data_dir: Path) -> None:
     sets = _sets(data_dir)
     soil_dirs = _soil_dirs()
     hourly = _hourly_module()
-    ref = data_dir / REF_RUNS
-    exps = data_dir / EXPERIMENTS
+    ref = data_path(data_dir, REF_RUNS)
+    exps = data_path(data_dir, EXPERIMENTS)
     bad: list[str] = []
     n_vals = 0
     assert len(sets[PRINTED_SET]) == 176

@@ -33,7 +33,7 @@ from agrijax.processes.crop.ceres_maize.growth import ceres_growth_nstress_repla
 from agrijax.processes.crop.ceres_maize.n_model import N_CROP_ENTRIES
 from agrijax.processes.crop.ceres_maize.n_tissue import ceres_n_conc, ceres_n_floor, ceres_n_tissue
 from agrijax.processes.crop.ceres_maize.n_uptake import ceres_n_uptake
-from agrijax.processes.n_supply.ceres_maize_nfacto import ceres_maize_nfacto
+from agrijax.processes.crop.ceres_maize.nfacto import ceres_maize_nfacto
 
 ENTRIES = {
     "n_conc": ceres_n_conc,

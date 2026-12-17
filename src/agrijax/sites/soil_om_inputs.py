@@ -56,7 +56,7 @@ from agrijax.io.dssat.native_n import (
     sol_n_columns,
 )
 from agrijax.io.dssat.native_soil import NL, NativeSoil
-from agrijax.io.dssat.sol import SoilProfile, read_sol
+from agrijax.io.dssat.sol import SoilProfile, read_sol_profile
 from agrijax.sites.soil_n_inputs import default_fertilizer_file
 
 __all__ = [
@@ -252,7 +252,7 @@ def soil_om_inputs(
     layers: NativeSoil,
     *,
     days: Sequence[int],
-    crop: str = "MZ",
+    crop: str,
     residue_file: str | os.PathLike[str] | None = None,
     fertilizer_file: str | os.PathLike[str] | None = None,
     yrplt: int | None = None,
@@ -262,7 +262,8 @@ def soil_om_inputs(
 
     ``sol`` is the treatment's soil profile (read with ``dssat_spans=True``) or the ``.SOL`` file holding
     it, ``layers`` its DSSAT layers, ``days`` the simulated days (``YYYYDDD``, the first the simulation
-    start), ``crop`` the simulated crop's code (``CONTROL % CROP``), ``residue_file`` ``RESCH048.SDA``
+    start), ``crop`` the simulated crop's code (``CONTROL % CROP``; required: no crop is assumed),
+    ``residue_file`` ``RESCH048.SDA``
     (default :func:`default_residue_file`), ``fertilizer_file`` ``FERCH048.SDA`` for the refusals of the
     nitrogen inputs (default: the engine's), ``yrplt`` the planting day (needed for ``RESID = D``); the
     records hold the ``REAL*4`` values in ``dtype`` (default the run's float), layers padded to ``NL``."""
@@ -278,7 +279,11 @@ def soil_om_inputs(
         profile = sol
     else:
         fl = x["FIELDS"][int(treatment_levels(x, trt)["FL"])]
-        profile = read_sol(Path(sol), dssat_spans=True)[str(fl["ID_SOIL"]).strip().upper()]
+        pid = str(fl["ID_SOIL"]).strip().upper()
+        found = read_sol_profile(Path(sol), pid, dssat_spans=True)
+        if found is None:
+            raise KeyError(pid)
+        profile = found
     props = soil_n_properties(sol_n_columns(profile), layers)
     nl = layers.nl
     rf = residue_file if residue_file is not None else default_residue_file()

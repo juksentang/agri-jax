@@ -1,12 +1,12 @@
 """The literals of CERES-Maize's ``MZ_NFACTO`` and of the ``XNF``/``NPOOL`` lines of ``MZ_GROSUB``, as
 named, documented parameters of the computed P10 producer
-(:mod:`agrijax.processes.n_supply.ceres_maize_nfacto`).
+(:mod:`agrijax.processes.crop.ceres_maize.nfacto`).
 
 Only these: the species nitrogen parameters (``TANCE``, ``RCNP``, ``RANCE``, ``CTCNP1/2``,
-``TMNC``) and the other literals of the plant nitrogen code are the crop's
-(``processes/crop/ceres_maize/n_coefficients.py``) and reach this slot through the tissue-nitrogen
-record PN4 (lint rule AJ008: this slot imports nothing from ``processes/crop``). A source test
-checks that no name is declared in both modules, and
+``TMNC``) and the other literals of the plant nitrogen code are declared in
+:mod:`~.n_coefficients` and reach the P10 producer through the tissue-nitrogen record PN4 (the
+producer reads no crop state; it was a module of ``n_supply`` until the nitrogen day's soil half was
+shared, :mod:`~.nfacto`). A source test checks that no name is declared in both modules, and
 ``tests/integration/test_n_supply_ceres_coefficients_source.py`` checks every default against the
 DSSAT-CSM v4.8.6.0 source tree.
 

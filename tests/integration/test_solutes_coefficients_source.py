@@ -11,9 +11,9 @@ for negative values) must be one of the numeric literals of that statement. Also
   fixture the oxidation layer's carried state is pinned to (``tests/unit/test_solutes_oxlayer.py``);
 * ``SOILDYN``'s defaults of the soil chemistry the records cite (``BD`` 1.2, ``PH`` 7 outside
   ``(1, 10]``, ``CEC`` 15.5, ``ADCOEF`` 0; ``SOILDYN.for:510-560``) and its estimate of a missing
-  organic carbon (``SOILDYN.for:676, 702``), and the the soil-nitrogen season test harness reads ``DSSAT48.INP`` with the same
+  organic carbon (``SOILDYN.for:676, 702``), and the soil-nitrogen season test harness reads ``DSSAT48.INP`` with the same
   defaults;
-* the fertiliser types with an inhibitor that the the soil-nitrogen season test harness refuses (``INHIBITOR_FERTYPES``) are
+* the fertiliser types with an inhibitor that the soil-nitrogen season test harness refuses (``INHIBITOR_FERTYPES``) are
   exactly those of the reference's ``FERCH048.SDA`` (``<engine>/source/Data/StandardData``, the
   engine of ``agrijax.port.run_fortran``) with ``UIEFF`` or ``NIEFF`` above the threshold of
   ``Management/Fert_Place.for:485, 497``.

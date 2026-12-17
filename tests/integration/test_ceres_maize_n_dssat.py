@@ -3,7 +3,7 @@ v4.8.6.0 (matched build) on the nitrogen dump set.
 
 Every call of every day of the eleven treatments of the dump set (UFGA8201 t01/t04/t06, IBWA8301 t01/t03,
 IUAF9901 t01, SIAZ9501 t03, SIAZ9601 t02/t07, BRPI0202 t01, FLSC8101 t02), from the dump cases
-``$AGRI_JAX_DATA/n/dumps/rn1/<EXP>_t<NN>/<ROUTINE>/*.npz`` (:mod:`agrijax.port.dumps` format:
+``$AGRI_JAX_DATA/n/dumps/routines/<EXP>_t<NN>/<ROUTINE>/*.npz`` (:mod:`agrijax.port.dumps` format:
 ``in.<NAME>``, ``out.<NAME>``, ``meta.*``):
 
 * ``MZ_NFACTO``: ``NFAC``, ``AGEFAC``, ``NDEF3``, ``NSTRES`` from the entry ``TANC``, ``TCNP``, ``TMNC``;
@@ -82,6 +82,7 @@ from agrijax.iface.crop import CropNIn, CropSoilNIn
 from agrijax.iface.nitrogen import CropNFactor, CropTissueN, SoilNConc
 from agrijax.io.dssat import read_filex
 from agrijax.port import dumps
+from agrijax.port.data_layout import data_path, public_keys
 from agrijax.port.run_fortran import DEFAULT_DSSAT_ENGINE, dscsm_paths
 from agrijax.processes.crop.ceres_maize.coefficients import DSSAT_COEFFICIENTS
 from agrijax.processes.crop.ceres_maize.constants import ISTAGE_EFG, PAIR_MEAN_WEIGHT
@@ -105,15 +106,15 @@ from agrijax.processes.crop.ceres_maize.n_uptake import (
     season_uptake,
     soil_n_ppm,
 )
-from agrijax.processes.crop.ceres_maize.roots_n import root_n_factor, roots_soil_n_kernel
-from agrijax.processes.crop.ceres_maize.state import CeresSoil
-from agrijax.processes.n_supply.ceres_maize_coefficients import DSSAT_NFACTO_COEFFICIENTS
-from agrijax.processes.n_supply.ceres_maize_nfacto import (
+from agrijax.processes.crop.ceres_maize.nfacto import (
     CeresNfactoState,
     ceres_maize_nfacto,
     n_factors,
     n_pool,
 )
+from agrijax.processes.crop.ceres_maize.nfacto_coefficients import DSSAT_NFACTO_COEFFICIENTS
+from agrijax.processes.crop.ceres_maize.roots_n import root_n_factor, roots_soil_n_kernel
+from agrijax.processes.crop.ceres_maize.state import CeresSoil
 from agrijax.processes.solutes.replay import SoilNReplayForcing, SoilNReplayState, soil_n_replay
 from agrijax.sites.dssat_free_run import native_inp
 from agrijax.sites.dssat_inputs import ceres_params_from
@@ -166,7 +167,7 @@ N_ON_COUNT = 43
 
 
 def _root(data_dir: Path) -> Path:
-    root = data_dir / "n" / "dumps" / "rn1"
+    root = data_path(data_dir, "n/dumps/routines")
     if not root.is_dir():
         pytest.skip(f"nitrogen dumps not found under {root}")
     return root
@@ -1003,7 +1004,7 @@ def _tables(data_dir: Path) -> tuple[Path, list[str]]:
     sets = data_dir / "n" / "sets" / "sets.json"
     if not (root.is_dir() and sets.is_file()):
         pytest.skip(f"soil nitrogen tables not found under {root}")
-    keys = json.loads(sets.read_text())["A_N"]
+    keys = public_keys(data_dir, json.loads(sets.read_text()))["maize_n"]
     assert len(keys) == N_ON_COUNT
     return root, keys
 

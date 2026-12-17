@@ -1,10 +1,10 @@
 """The CERES soil organic matter (``agrijax.processes.soil_om``) isolated over whole seasons of the
 nitrogen-on set against DSSAT-CSM v4.8.6.0.
 
-On all 43 treatments of the nitrogen-on set (``sets/sets.json`` ``A_N``) ``soil_om`` runs the season
+On all 43 treatments of the nitrogen-on set (``sets/sets.json`` ``maize_n``) ``soil_om`` runs the season
 (``soilorg_init`` on the season inputs of the producers ``soil_om_inputs`` and ``soil_n_inputs``, then
 ``soilorg_rate`` and ``soilorg_integr`` every day) driven by the replay tables
-(``dumps/tables/ceres_n486/<key>_{soil_drivers,plant_drivers,soil_n,soilprop_n_on}.npz``; each input with
+(``dumps/tables/ceres_n486/<key>_{soil_drivers,plant_drivers,soil_n,soil_props_on}.npz``; each input with
 its table, field and phase in :data:`soil_om_harness.DRIVER_TABLE`):
 
 * on the dumped treatments the drivers equal the entry values of every dumped ``SoilOrg``
@@ -35,6 +35,7 @@ import numpy as np
 import pytest
 from soil_om_harness import DUMPED, driver_mismatches, om_season, run_om
 
+from agrijax.port.data_layout import public_keys
 from agrijax.processes.soil_om.balance import organic_n_balance
 
 pytestmark = pytest.mark.allow_skip(reason="needs the DSSAT nitrogen reference data (cluster)")
@@ -99,7 +100,7 @@ def n_on_keys(data_dir: Path) -> list[str]:
     p = data_dir / "n" / "sets" / "sets.json"
     if not p.is_file():
         pytest.skip(f"no {p}")
-    keys = list(json.loads(p.read_text())["A_N"])
+    keys = list(public_keys(data_dir, json.loads(p.read_text()))["maize_n"])
     assert len(keys) == 43
     return keys
 

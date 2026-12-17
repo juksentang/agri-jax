@@ -6,7 +6,7 @@ PROCESS_MODULES: tuple[str, ...] = (
     "agrijax.processes.crop.ceres_maize.n_tissue",
     "agrijax.processes.crop.ceres_maize.n_uptake",
     "agrijax.processes.crop.ceres_maize.roots_n",
-    "agrijax.processes.n_supply.ceres_maize_nfacto",
+    "agrijax.processes.crop.ceres_maize.nfacto",
 )
 
 EXPECTED: dict[str, tuple[str, str, str]] = {
@@ -19,5 +19,5 @@ EXPECTED: dict[str, tuple[str, str, str]] = {
         "translated_bsd3",
         "dssat_layers",
     ),
-    "n_supply/ceres_maize_nfacto@dssat-4.8.6.0:faithful": ("ceres_maize_nfacto", "translated_bsd3", "point"),
+    "crop/ceres_maize.nfacto@dssat-4.8.6.0:faithful": ("ceres_maize_nfacto", "translated_bsd3", "point"),
 }

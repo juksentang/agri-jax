@@ -1,7 +1,7 @@
 """The coefficients of the CERES-Maize plant nitrogen blocks, as named, documented parameters.
 
-Two kinds, both declared once here (``n_supply`` reaches them only through the values the crop
-publishes in its tissue-nitrogen record PN4, :class:`~agrijax.iface.nitrogen.CropTissueN`):
+Two kinds, both declared once here (the P10 producer :mod:`~.nfacto` reaches them only through the
+values the crop publishes in its tissue-nitrogen record PN4, :class:`~agrijax.iface.nitrogen.CropTissueN`):
 
 * the species nitrogen parameters ``MZ_GROSUB`` reads from ``MZCER048.SPE`` (``*NITROGEN PARAMETERS``,
   ``TMNC``, ``TANCE``, ``RCNP``, ``RANCE``, ``CTCNP1``, ``CTCNP2``; :class:`CeresNSpecies`);
@@ -11,7 +11,7 @@ publishes in its tissue-nitrogen record PN4, :class:`~agrijax.iface.nitrogen.Cro
   :class:`CeresNRootCoefficients`).
 
 The literals of ``MZ_NFACTO`` and of the ``XNF``/``NPOOL`` lines live in
-:mod:`agrijax.processes.n_supply.ceres_maize_coefficients` (the computed P10 producer); a source
+:mod:`agrijax.processes.crop.ceres_maize.nfacto_coefficients` (the computed P10 producer); a source
 test checks that no name is declared in both modules. Coefficients already declared for the
 nitrogen-off maize (``PLTPOP .LE. 0.01``, ``CARBO = 0.001``, the light-interception literals) are
 read from :class:`~.coefficients.GrosubCoefficients`, not declared again.

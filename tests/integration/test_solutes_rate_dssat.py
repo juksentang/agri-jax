@@ -45,6 +45,7 @@ import numpy as np
 import pytest
 from solutes_season_harness import DUMPED, N_ON_SET, RATE, call_dump, rate_inputs
 
+from agrijax.port.data_layout import data_name, data_path, public_keys
 from agrijax.processes.solutes.denit import denit_ceres
 from agrijax.processes.solutes.diffusiv import daycent_diffusivity, porosity
 from agrijax.processes.solutes.model import soilni_rate
@@ -102,7 +103,7 @@ def _keys(data_dir: Path) -> list[str]:
 
 
 def _dsom_days(data_dir: Path) -> dict[str, tuple[int, int]]:
-    p = data_dir / N_SETS / "rn3_days.json"
+    p = data_path(data_dir, "n/sets/uninco_days.json")
     if not p.is_file():
         pytest.skip(f"no {p}")
     d = json.loads(p.read_text())["dsom"]
@@ -294,14 +295,14 @@ def _an(data_dir: Path) -> list[str]:
     p = data_dir / N_SETS / "sets.json"
     if not p.is_file():
         pytest.skip(f"no {p}")
-    return list(json.loads(p.read_text())[N_ON_SET])
+    return list(public_keys(data_dir, json.loads(p.read_text()))[N_ON_SET])
 
 
 def test_dul_above_sat_report(data_dir: Path) -> None:
     hits: list[str] = []
     n = 0
     for key in _an(data_dir):
-        p = data_dir / TABLES / f"{key}_soilprop_n_on.npz"
+        p = data_dir / TABLES / f"{key}_{data_name(data_dir, 'soil_props_on')}.npz"
         if not p.is_file():
             pytest.skip(f"no {p}")
         z = np.load(p)

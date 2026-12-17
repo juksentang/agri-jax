@@ -16,6 +16,10 @@ import pytest
 
 from agrijax.processes.solutes.hydrolysis import tfurea, urea_hydrolysis, wfsom
 
+pytestmark = pytest.mark.allow_skip(
+    reason="the float64 cases need jax_enable_x64 (skipped in the float32 tier)"
+)
+
 X64 = pytest.mark.skipif(not jax.config.jax_enable_x64, reason="float64 needs x64")
 NL = 8
 

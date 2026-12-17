@@ -87,6 +87,14 @@ if TYPE_CHECKING:
         SoilMineralN,
         WaterStepTrace,
     )
+    from .soil_prop import (
+        SOIL_PROP_FIELD_ROWS,
+        SOIL_PROP_PORT_ROWS,
+        SoilProperties,
+        SoilPropFieldRow,
+        SoilPropPortRow,
+        SomMass,
+    )
     from .surface import (
         DailyWeather,
         DssatHourlyWeather,
@@ -104,6 +112,8 @@ __all__ = [
     "PORTS",
     "POST_M3_DAY_TABLE",
     "SINK_CHANNELS",
+    "SOIL_PROP_FIELD_ROWS",
+    "SOIL_PROP_PORT_ROWS",
     "STAGES",
     "AllowedLag",
     "CanopyRecord",
@@ -134,7 +144,11 @@ __all__ = [
     "SoilFluxRecord",
     "SoilIce",
     "SoilMineralN",
+    "SoilPropFieldRow",
+    "SoilPropPortRow",
+    "SoilProperties",
     "SoilTemperature",
+    "SomMass",
     "WaterLedger",
     "WaterStepTrace",
     "allowed_lags",
@@ -174,6 +188,17 @@ _WHERE: dict[str, str] = {
             "WaterStepTrace",
         ),
         ".soil",
+    ),
+    **dict.fromkeys(
+        (
+            "SOIL_PROP_FIELD_ROWS",
+            "SOIL_PROP_PORT_ROWS",
+            "SoilPropFieldRow",
+            "SoilPropPortRow",
+            "SoilProperties",
+            "SomMass",
+        ),
+        ".soil_prop",
     ),
     **dict.fromkeys(
         (

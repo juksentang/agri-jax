@@ -97,9 +97,24 @@ def _with_ports(s: SolutesState) -> SolutesState:
     )
 
 
+#: AJ011 in the package: the soil properties of the day (PS1 fields of ``iface.soil_prop``) that the
+#: processes read from their forcing until they read the port (file, message)
+AJ011_PS1_READS: set[tuple[str, str]] = {
+    ("init.py", "soilni_init reads forcing_t.dlayr"),
+    ("init.py", "soilni_init reads forcing_t.bd"),
+    ("model.py", "soilni_rate reads forcing_t.dul"),
+    ("model.py", "soilni_rate reads forcing_t.sat"),
+    ("model.py", "soilni_rate reads forcing_t.ll"),
+    ("model.py", "soilni_rate reads forcing_t.bd"),
+    ("model.py", "soilni_rate reads forcing_t.dlayr"),
+}
+
+
 def test_no_aj011_in_the_package() -> None:
     root = Path(solutes_pkg.__file__).resolve().parent
-    assert [f for f in lint.lint_paths([root]) if f.rule == "AJ011"] == []
+    findings = [f for f in lint.lint_paths([root]) if f.rule == "AJ011"]
+    got = {(Path(f.path).name, f.message.rsplit(": ", 1)[1].split(";")[0]) for f in findings}
+    assert got == AJ011_PS1_READS and len(findings) == len(AJ011_PS1_READS)
 
 
 def test_ports_and_carried_state_are_declared() -> None:

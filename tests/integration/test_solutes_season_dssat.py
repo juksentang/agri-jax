@@ -3,7 +3,7 @@
 of the N-on treatment set.
 
 The season is driven by ``solutes_season_harness.py`` from the reference's daily replay tables
-(``<key>_{soil_drivers,plant_drivers,soil_n,spam_n_on,soilprop_n_on}.npz``, every input with its table,
+(``<key>_{soil_drivers,plant_drivers,soil_n,spam_n_on,soil_props_on}.npz``, every input with its table,
 field and phase in ``DRIVER_TABLE``; the soil albedo of the oxidation layer from the N-on water
 table ``<key>_spam_in``) and from the treatment's model input file ``DSSAT48.INP`` (the initial
 ``NO3``/``NH4`` as ``SoilNi_init`` reads them, ``PH``, ``CEC``, ``ADCOEF``, ``OC`` as ``SOILDYN`` reads
@@ -25,11 +25,11 @@ day of each season, the oxidation layer's days (``UNINCO``) included.
   ``MZ_NUPTAK`` call the day before, held across a day without a call, the maturity day's) equals the
   dumped ``UNO3``/``UNH4``, held days included;
 * the sources of the ports and of the carried state, on every treatment: ``KG2PPM`` at the RATE entry
-  of day d (``soil_drivers``) is the INTEGR-exit ``KG2PPM`` of day d - 1 (``soilprop_n_on``, and PN7's
+  of day d (``soil_drivers``) is the INTEGR-exit ``KG2PPM`` of day d - 1 (``soil_props_on``, and PN7's
   ``soil_n`` ``SP_KG2PPM``) and the carried ``solutes.kg2ppm`` after day d - 1, bit for bit; on day 1 it
   is the SEASINIT ``KG2PPM = 10 / (BD DLAYR)`` that ``soilni_init`` forms, which also equals the dumped
   SEASINIT ``SOILPROP % KG2PPM`` (``SoilNi`` and ``SoilNi_init``) on the dumped treatments and
-  ``soilprop_n_on`` row 0 on every treatment; the P6 ``lai`` of day d - 1 (the crop's ``XHLAI`` as
+  ``soil_props_on`` row 0 on every treatment; the P6 ``lai`` of day d - 1 (the crop's ``XHLAI`` as
   ``SPAM`` RATE of day d reads it, ``spam_n_on``) is the ``XHLAI`` of the ``SoilNi`` RATE entry of day d
   on every day, the maturity day, the day after it and the harvest day (the last row) named;
 * ``SoilNi.OUT``: daily ``NIAD``, ``NITD``, ``NHTD`` and the per-layer ``NO3``/``NH4`` concentrations
@@ -80,6 +80,8 @@ from solutes_season_harness import (
     uptake_fill,
 )
 
+from agrijax.port.data_layout import data_path, public_keys
+
 pytestmark = pytest.mark.allow_skip(reason="needs the DSSAT nitrogen reference data (cluster)")
 
 F32 = np.float32
@@ -115,7 +117,7 @@ def _treatments(data_dir: Path) -> list[str]:
     p = data_dir / N_SETS / "sets.json"
     if not p.is_file():
         pytest.skip(f"no {p}")
-    return list(json.loads(p.read_text())[N_ON_SET])
+    return list(public_keys(data_dir, json.loads(p.read_text()))[N_ON_SET])
 
 
 def _within(got: np.ndarray, want: np.ndarray, dec: np.ndarray) -> np.ndarray:
@@ -130,7 +132,7 @@ def _total(x: Any, field: str, i: int | None = None) -> float:
 
 
 def _inp(data_dir: Path, key: str) -> Path:
-    return data_dir / INP_RUNS / key / "DSSAT48.INP"
+    return data_path(data_dir, INP_RUNS) / key / "DSSAT48.INP"
 
 
 def _season(data_dir: Path, key: str) -> tuple[Printed, Season]:
@@ -144,7 +146,7 @@ def _season(data_dir: Path, key: str) -> tuple[Printed, Season]:
 
 def test_every_treatment_has_its_inputs(data_dir: Path) -> None:
     """Every treatment of the N-on set has its tables, its printed run and a ``DSSAT48.INP`` with the
-    layers of the tables (``NLAYR`` and the depths of ``soilprop_n_on`` row 0)."""
+    layers of the tables (``NLAYR`` and the depths of ``soil_props_on`` row 0)."""
     bad: list[str] = []
     keys = _treatments(data_dir)
     for key in keys:
@@ -157,7 +159,7 @@ def test_every_treatment_has_its_inputs(data_dir: Path) -> None:
             bad.append(f"{key}: tables, SoilNi.OUT or DSSAT48.INP missing")
             continue
         ds = read_inp_soil(_inp(data_dir, key))["DS"]
-        sp = t["soilprop_n_on"]
+        sp = t["soil_props_on"]
         nl = int(sp["NLAYR"][0])
         dlayr = np.asarray(sp["DLAYR"][0], F32)[:nl]
         if ds.size != nl or not np.array_equal(np.diff(np.r_[F32(0.0), ds]), dlayr):
@@ -172,7 +174,7 @@ def test_every_treatment_has_its_inputs(data_dir: Path) -> None:
 
 
 def test_season_start_on_dumped(data_dir: Path) -> None:
-    """The initial concentrations and soil chemistry of ``DSSAT48.INP``, the SEASINIT soil (``soilprop_n_on`` row 0, soil
+    """The initial concentrations and soil chemistry of ``DSSAT48.INP``, the SEASINIT soil (``soil_props_on`` row 0, soil
     temperature 0) and ``soilni_init`` on them equal the dumped ``SoilNi_init`` call."""
     n = 0
     bad: list[str] = []
@@ -276,9 +278,9 @@ def test_table_inputs_on_dumped(data_dir: Path) -> None:
 
 def test_kg2ppm_is_carried(data_dir: Path) -> None:
     """``KG2PPM`` of the RATE entry of day d (``soil_drivers`` ``SP_KG2PPM``) is the INTEGR-exit
-    ``KG2PPM`` of day d - 1 (``soilprop_n_on`` ``KG2PPM``, ``soil_n`` ``SP_KG2PPM``) and the carried
+    ``KG2PPM`` of day d - 1 (``soil_props_on`` ``KG2PPM``, ``soil_n`` ``SP_KG2PPM``) and the carried
     ``solutes.kg2ppm`` after day d - 1, bit for bit on every treatment; day 1 reads the SEASINIT value
-    ``soilni_init`` forms, ``10 / (BD DLAYR)`` of the first row, which is ``soilprop_n_on`` row 0."""
+    ``soilni_init`` forms, ``10 / (BD DLAYR)`` of the first row, which is ``soil_props_on`` row 0."""
     bad: list[str] = []
     keys = _treatments(data_dir)
     n_days = 0
@@ -286,11 +288,11 @@ def test_kg2ppm_is_carried(data_dir: Path) -> None:
         _, season = _season(data_dir, key)
         t = load_tables(data_dir, key)
         assert t is not None
-        nlayr = np.asarray(t["soilprop_n_on"]["NLAYR"])
+        nlayr = np.asarray(t["soil_props_on"]["NLAYR"])
         act = np.arange(t["soil_drivers"]["SW"].shape[-1])[None, :] < nlayr[:, None]
         m = lambda x: np.where(act, np.asarray(x, F32), F32(0.0))  # noqa: B023, E731
         rate_in = m(t["soil_drivers"]["SP_KG2PPM"])
-        integr_out = m(t["soilprop_n_on"]["KG2PPM"])
+        integr_out = m(t["soil_props_on"]["KG2PPM"])
         pn7 = m(t["soil_n"]["SP_KG2PPM"])
         days = run_season(season)
         carried = np.asarray(days.kg2ppm)
@@ -298,7 +300,7 @@ def test_kg2ppm_is_carried(data_dir: Path) -> None:
         n_days += rate_in.shape[0]
         checks = {
             "RATE entry of day 1 vs SEASINIT": (rate_in[0], seasinit),
-            "soilprop_n_on row 0 vs SEASINIT": (integr_out[0], seasinit),
+            "soil_props_on row 0 vs SEASINIT": (integr_out[0], seasinit),
             "RATE entry of day d vs INTEGR exit of d-1": (rate_in[1:], integr_out[:-1]),
             "RATE entry of day d vs PN7 of d-1": (rate_in[1:], pn7[:-1]),
             "RATE entry of day d vs carried after d-1": (rate_in[1:], carried[:-1]),

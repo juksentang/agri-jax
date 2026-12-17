@@ -41,6 +41,8 @@ from solutes_season_harness import (
     season_inputs,
 )
 
+from agrijax.port.data_layout import data_path, public_keys
+
 pytestmark = pytest.mark.allow_skip(reason="needs the DSSAT nitrogen reference data (cluster)")
 
 F32 = np.float32
@@ -63,7 +65,7 @@ def n_on_keys(data_dir: Path) -> list[str]:
     p = data_dir / N_SETS / "sets.json"
     if not p.is_file():
         pytest.skip(f"no {p}")
-    keys = list(json.loads(p.read_text())[N_ON_SET])
+    keys = list(public_keys(data_dir, json.loads(p.read_text()))[N_ON_SET])
     assert len(keys) == 43
     return keys
 
@@ -129,10 +131,10 @@ def test_the_producer_is_the_reference_filled_record(data_dir: Path, eng: Path, 
         assert t is not None, key
         days = [int(d) for d in t["soil_drivers"]["date"]]
         ini, add, (x, trno, nl) = _producer(data_dir, eng, key, days)
-        out = data_dir / "n" / "rn3" / "plain_on" / key / "DSSAT48.INP"
+        out = data_path(data_dir, "n/runs_plain_on") / key / "DSSAT48.INP"
         ref_ini = inp_initial(out, NL)
         # the profile's layers; below NLAYR the reference record holds SOILPROP's fill (-99 for PH,
-        # CEC), which no SoilNi statement reads (the the soil-nitrogen season test runs below are equal bit for bit)
+        # CEC), which no SoilNi statement reads (the soil-nitrogen season test runs below are equal bit for bit)
         for f in ("no3_init", "nh4_init", "ph", "cec", "adcoef", "oc"):
             g, w = np.asarray(getattr(ini, f), F32)[:nl], np.asarray(getattr(ref_ini, f), F32)[:nl]
             if not np.array_equal(g, w):
@@ -178,7 +180,7 @@ def test_the_season_on_the_producers_records(data_dir: Path, eng: Path, n_on_key
         assert t is not None, key
         days = [int(d) for d in t["soil_drivers"]["date"]]
         ini, add, _ = _producer(data_dir, eng, key, days)
-        ref = season_inputs(t, inp_initial(data_dir / "n" / "rn3" / "plain_on" / key / "DSSAT48.INP", NL))
+        ref = season_inputs(t, inp_initial(data_path(data_dir, "n/runs_plain_on") / key / "DSSAT48.INP", NL))
         ours = season_inputs(t, ini)
         ours = ours._replace(forcing=ours.forcing.replace(additions=add))
         a, b = run_season(ref), run_season(ours)

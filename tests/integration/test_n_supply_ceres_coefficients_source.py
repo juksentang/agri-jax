@@ -18,7 +18,7 @@ import pytest
 
 from agrijax.port.run_fortran import DEFAULT_DSSAT_ENGINE, dscsm_paths
 from agrijax.processes.crop.ceres_maize.n_coefficients import coefficient_table as crop_table
-from agrijax.processes.n_supply.ceres_maize_coefficients import coefficient_table
+from agrijax.processes.crop.ceres_maize.nfacto_coefficients import coefficient_table
 
 DATA = Path(os.environ.get("AGRI_JAX_DATA", "~/agri_jax_data")).expanduser()
 #: the pristine DSSAT-CSM v4.8.6.0 source tree, whose line numbers the citations give (the engine's own

@@ -61,7 +61,7 @@ from agrijax.io.dssat.native_n import (
 )
 from agrijax.io.dssat.native_soil import NL, NativeSoil
 from agrijax.io.dssat.observed import y4k_date
-from agrijax.io.dssat.sol import SoilProfile, read_sol
+from agrijax.io.dssat.sol import SoilProfile, read_sol_profile
 
 __all__ = [
     "DSSAT_FERT_PLACE",
@@ -430,7 +430,11 @@ def soil_n_inputs(
         profile = sol
     else:
         fl = x["FIELDS"][int(treatment_levels(x, trt)["FL"])]
-        profile = read_sol(Path(sol), dssat_spans=True)[str(fl["ID_SOIL"]).strip().upper()]
+        pid = str(fl["ID_SOIL"]).strip().upper()
+        found = read_sol_profile(Path(sol), pid, dssat_spans=True)
+        if found is None:
+            raise KeyError(pid)
+        profile = found
     props = soil_n_properties(sol_n_columns(profile), layers)
     no3, nh4 = initial_mineral_n(x, trt, layers)
     dt = dtype if dtype is not None else jnp.result_type(float)

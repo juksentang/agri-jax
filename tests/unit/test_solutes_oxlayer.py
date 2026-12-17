@@ -62,6 +62,10 @@ from agrijax.processes.solutes.state import (
     SolutesState,
 )
 
+pytestmark = pytest.mark.allow_skip(
+    reason="the float64 cases need jax_enable_x64 (skipped in the float32 tier)"
+)
+
 X64 = pytest.mark.skipif(not jax.config.jax_enable_x64, reason="float64 needs x64")
 
 #: the read-before-write SAVE names of OXLAYER in the reference's index (port_index/soil_n.json,

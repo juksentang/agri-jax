@@ -60,9 +60,11 @@ from agrijax.models.day_dssat486_n import (
     n_day_processes,
     n_initial_state,
 )
+from agrijax.port.data_layout import data_name
 from agrijax.port.run_fortran import DEFAULT_DSSAT_ENGINE, dscsm_paths
 from agrijax.processes.crop.ceres_maize.n_state import CeresMaizeNState
 from agrijax.processes.solutes.replay import SoilNReplayForcing
+from agrijax.sites.ceres_n_free_run import _integr_series
 from agrijax.sites.dssat_free_run import (
     FreeRunInputs,
     free_run_inputs,
@@ -82,7 +84,7 @@ TABLES = Path("n") / "dumps" / "tables" / "ceres_n486"
 SETS = Path("n") / "sets" / "sets.json"
 REPORT_DIR = Path("n") / "validation" / "n_day"
 #: the nitrogen acceptance set and its default tier (``sets.json``)
-N_SET = "A_N"
+N_SET = "maize_n"
 DEFAULT_SET = "default_tier"
 N_ON_COUNT = 43
 N_DEFAULT = 7
@@ -99,8 +101,8 @@ DATES = (("emergence", 1, "EDAT"), ("silking", 4, "ADAT"), ("maturity", 10, "MDA
 
 
 def set_keys(data_dir: Path, name: str) -> list[str]:
-    """The treatment keys of the set ``name`` of ``sets.json``."""
-    return list(json.loads((data_dir / SETS).read_text())[name])
+    """The treatment keys of the set ``name`` of ``sets.json`` (the key as the data's layout names it)."""
+    return list(json.loads((data_dir / SETS).read_text())[data_name(data_dir, name)])
 
 
 def split_key(key: str) -> tuple[str, int]:
@@ -113,7 +115,7 @@ def missing_inputs(data_dir: Path, key: str) -> list[str]:
     """What a run of ``key`` needs and does not find."""
     out = [str(p) for p in (DSCSM, MAIZE / f"{split_key(key)[0]}.MZX") if not p.is_file()]
     for t in ("soil_n",):
-        p = data_dir / TABLES / f"{key}_{t}.npz"
+        p = data_dir / TABLES / f"{key}_{data_name(data_dir, t)}.npz"
         if not p.is_file():
             out.append(str(p))
     if not (data_dir / N_ON).is_dir():
@@ -135,7 +137,7 @@ def references(keys: Sequence[str], work: Path, jobs: int) -> dict[str, Path]:
 
 def load_table(data_dir: Path, key: str, name: str) -> dict[str, np.ndarray]:
     """``{field: array, "date": dates}`` of the nitrogen table ``<key>_<name>.npz``."""
-    z = np.load(data_dir / TABLES / f"{key}_{name}.npz", allow_pickle=False)
+    z = np.load(data_dir / TABLES / f"{key}_{data_name(data_dir, name)}.npz", allow_pickle=False)
     out = {k[2:]: np.asarray(z[k]) for k in z.files if k.startswith("v.")}
     out["date"] = np.asarray(z["date"]).astype(np.int64)
     return out
@@ -412,7 +414,7 @@ def synthetic_inputs(seed: int, scale: float, *, nitrogen: bool = True) -> tuple
     from ``seed``), with a replayed soil mineral nitrogen of ``scale`` times the conformance
     concentrations; ``nitrogen=False``: the maize day's inputs (no ``soil_n`` forcing, the nitrogen-off
     crop state)."""
-    from agrijax.models.day_dssat486 import DssatSite, day_params, initial_state
+    from agrijax.models.day_dssat486 import DssatSite, day_params, initial_state, site_soil_record
     from agrijax.processes.crop.ceres_maize import CeresMaizeState
     from agrijax.processes.pet.spam_dssat import SpamWeather
     from agrijax.processes.soil_water.bucket import BucketForcing, BucketState, MulchForcing
@@ -455,7 +457,7 @@ def synthetic_inputs(seed: int, scale: float, *, nitrogen: bool = True) -> tuple
     soil = params["soil"].soil
     sw0 = soil.ll + 0.7 * (soil.dul - soil.ll)
     common = {
-        "bucket": BucketState.initial(sw0, dtype=dtype),
+        "bucket": BucketState.initial(sw0, soil_prop=site_soil_record(site), dtype=dtype),
         "soil_evap": SoilEvapState.initial(sw0, soil.dlayr, soil.ds, soil.dul, soil.ll, params["evap"].u),
         "rootwu": RootwuState.initial(1, int(sw0.shape[-1]), dtype),
         "salb": params["albedo"].salb,
@@ -613,6 +615,16 @@ class NSoilRun:
     hourly: Any
     seasinit: Any
     tables: dict[str, dict[str, np.ndarray]]
+    #: the record PS1 at each day's INTEGR exit and ``BD``, ``KG2PPM``, ``OC`` of the first record
+    soil_series: dict[str, np.ndarray] | None = None
+    soil_first: dict[str, np.ndarray] | None = None
+    #: ``soilprop="computed"``: ``COARSE`` and ``MEINF`` of the ``SOILDYN`` baseline (else ``None``)
+    soildyn_base: dict[str, Any] | None = None
+
+    @property
+    def soilprop_form(self) -> str:
+        """The day's ``soilprop``: ``"computed"`` (``SOILDYN`` in the day) or ``"series"``."""
+        return "computed" if self.soildyn_base else "series"
 
     @property
     def days(self) -> np.ndarray:
@@ -639,14 +651,14 @@ def native_water(key: str, out: Path, data_dir: Path) -> FreeRunInputs:
         raise ValueError(f"{key}: the native days {nat.days[:2]}... are not the tables' {tab.days[:2]}...")
     if not tab.soildyn:
         return nat
-    soil = {k: v for k, v in tab.series.items() if k.startswith("soil_") or k == "dlayr_end"}
+    soil = {k: v for k, v in tab.series.items() if k.startswith(("soil_", "sd_"))}
     notes = {**nat.notes, "soildyn_replay": True, "soilprop_replay": "nitrogen-on SOILDYN tables"}
     return dataclasses.replace(nat, soildyn=True, series={**nat.series, **soil}, notes=notes)
 
 
 #: the soil properties of the second form (:func:`build_soil`): the labelled nitrogen-on ``SOILPROP``
-#: replay, or the soil file's static soil (a measurement)
-SOILPROPS = ("replay", "static")
+#: replay, the soil file's static soil (a measurement), or ``SOILDYN`` computed in the day
+SOILPROPS = ("replay", "static", "computed")
 
 
 class SoilProp(NamedTuple):
@@ -657,6 +669,8 @@ class SoilProp(NamedTuple):
     bd: jax.Array
     kg2ppm_integr: jax.Array
     seasinit: dict[str, jax.Array]
+    series: dict[str, np.ndarray] | None = None
+    first: dict[str, np.ndarray] | None = None
 
 
 def static_kg2ppm(bd: Any, dlayr: Any) -> np.ndarray:
@@ -679,20 +693,25 @@ def soilprop_of(
     site: Any = None,
     bd: Any = None,
     key: str = "",
+    oc: Any = None,
 ) -> SoilProp:
     """The :class:`SoilProp` of ``days`` on ``nl`` layers. ``"replay"``: the nitrogen-on ``SOILPROP``
     replay from ``tables`` (``BD`` of the soil-driver table, ``KG2PPM`` of the ``SOILPROP`` table on
     each day; the SEASINIT soil from the ``SOILPROP`` table's row of the first day and the soil drivers'
     ``BD``). ``"static"``: the soil file's ``site`` (``ds``, ``dlayr``, ``ll``, ``dul``) and ``bd`` on
     every day, ``KG2PPM = 10 / (BD DLAYR)`` (:func:`static_kg2ppm`, ``SOILDYN.for:997``) at SEASINIT and
-    every INTEGR; ``tables`` is not read."""
+    every INTEGR; ``tables`` is not read. ``series``: the record PS1 at each day's INTEGR exit (every
+    field the ``SOILPROP`` table holds; ``BD``, ``KG2PPM``, ``OC`` of the static soil every day);
+    ``first``: ``BD``, ``KG2PPM``, ``OC`` of the season's first record (the soil drivers of the first
+    day; ``oc``, the soil's ``OC``, 0 when not given)."""
     n = int(np.asarray(days).shape[0])
+    oc = np.zeros(nl) if oc is None else np.asarray(oc, np.float64)[..., :nl]
     if soilprop == "replay":
         if tables is None:
             raise ValueError(f"{key}: the SOILPROP replay needs the nitrogen-on tables")
-        sd, sp = tables["soil_drivers"], tables["soilprop_n_on"]
+        sd, sp = tables["soil_drivers"], tables["soil_props_on"]
         at = rows_of(sd["date"], days, f"{key} soil_drivers")
-        at_sp = rows_of(sp["date"], days, f"{key} soilprop_n_on")
+        at_sp = rows_of(sp["date"], days, f"{key} soil_props_on")
         lay = lambda t, k, i: jnp.asarray(np.asarray(t[k], np.float64)[i, ..., :nl])  # noqa: E731
         i0 = int(at_sp[0])
         row0 = lambda k: jnp.asarray(np.asarray(sp[k], np.float64)[i0, :nl])  # noqa: E731
@@ -701,8 +720,16 @@ def soilprop_of(
             "bd": jnp.asarray(np.asarray(sd["SP_BD"], np.float64)[int(at[0]), :nl]), "ll": row0("LL"),
             "dul": row0("DUL"),
         }  # fmt: skip
-        return SoilProp(bd=lay(sd, "SP_BD", at), kg2ppm_integr=lay(sp, "KG2PPM", at_sp), seasinit=seasinit)
-    if soilprop != "static":
+        tab = lambda t, k, i: np.asarray(t[k], np.float64)[i, ..., :nl]  # noqa: E731
+        series = _integr_series(sp, sd, at_sp, at, nl, oc)  # the builder's reading of the tables
+        i0d = int(at[0])
+        first = {k: tab(sd, f"SP_{k.upper()}", i0d) for k in ("bd", "kg2ppm") if f"SP_{k.upper()}" in sd}
+        first["oc"] = oc  # no SP_KG2PPM: formed from BD and DLAYR by the record
+        return SoilProp(
+            bd=lay(sd, "SP_BD", at), kg2ppm_integr=lay(sp, "KG2PPM", at_sp), seasinit=seasinit, series=series,
+            first=first,
+        )  # fmt: skip
+    if soilprop not in ("static", "computed"):
         raise ValueError(f"soilprop={soilprop!r}: one of {SOILPROPS}")
     if site is None or bd is None:
         raise ValueError(f"{key}: the static soil needs the soil (site) and its BD")
@@ -711,7 +738,10 @@ def soilprop_of(
     tile = lambda v: jnp.asarray(np.broadcast_to(v, (n, nl)).copy())  # noqa: E731
     seasinit = {k: jnp.asarray(f64(getattr(site, k))) for k in ("ds", "dlayr", "ll", "dul")}
     seasinit["bd"] = jnp.asarray(b)
-    return SoilProp(bd=tile(b), kg2ppm_integr=tile(static_kg2ppm(b, f64(site.dlayr))), seasinit=seasinit)
+    k2 = static_kg2ppm(b, f64(site.dlayr))
+    first = {"bd": b, "kg2ppm": k2, "oc": oc}
+    series = {k: np.broadcast_to(v, (n, nl)).copy() for k, v in first.items()}
+    return SoilProp(bd=tile(b), kg2ppm_integr=tile(k2), seasinit=seasinit, series=series, first=first)
 
 
 def build_soil(
@@ -754,9 +784,9 @@ def build_soil(
     exp, trno = split_key(key)
     if soilprop not in SOILPROPS:
         raise ValueError(f"soilprop={soilprop!r}: one of {SOILPROPS}")
-    static = soilprop == "static"
+    static = soilprop in ("static", "computed")
     if static and source != "native":
-        raise ValueError(f"{key}: soilprop='static' is built from the public files (source='native')")
+        raise ValueError(f"{key}: soilprop={soilprop!r} is built from the public files (source='native')")
     if static:
         x = free_run_inputs(MAIZE / f"{exp}.MZX", trno, out, source="native")
         if x.soildyn:
@@ -785,17 +815,17 @@ def build_soil(
         fx, trno, prof, soil, days=dl, fertilizer_file=std / "FERCH048.SDA", dtype=jnp.float32
     )
     om_ini, om_add = soil_om_inputs(
-        fx, trno, prof, soil, days=dl, residue_file=std / "RESCH048.SDA", fertilizer_file=std / "FERCH048.SDA",
+        fx, trno, prof, soil, days=dl, crop="MZ", residue_file=std / "RESCH048.SDA", fertilizer_file=std / "FERCH048.SDA",
         dtype=jnp.float32,
     )  # fmt: skip
     n_ini, n_add, om_ini, om_add = (_layers_of(r, nl) for r in (n_ini, n_add, om_ini, om_add))
     if static:
         tables: dict[str, dict[str, np.ndarray]] = {}
-        props = soilprop_of("static", days, nl, site=x.site, bd=om_ini.bd, key=key)
+        props = soilprop_of("static", days, nl, site=x.site, bd=om_ini.bd, key=key, oc=om_ini.oc)
     else:
         tables = {"soil_drivers": load_table(data_dir, key, "soil_drivers"),
-                  "soilprop_n_on": load_table(data_dir, key, "soilprop_n_on")}  # fmt: skip
-        props = soilprop_of("replay", days, nl, tables=tables, key=key)
+                  "soil_props_on": load_table(data_dir, key, "soil_props_on")}  # fmt: skip
+        props = soilprop_of("replay", days, nl, tables=tables, key=key, oc=om_ini.oc)
     doy = days % 1000
     n_soil = NSoilForcing(
         yrdoy=jnp.asarray(days, jnp.int32), doy=jnp.asarray(doy, jnp.float64), bd=props.bd,
@@ -837,15 +867,50 @@ def build_soil(
         "soil_om": SoilOmParams(initial=om_ini, n_initial=n_ini),
         "soil_heat": heat,
     }
-    return NSoilRun(key, x, out, soil_params, n_soil, hourly, seasinit, tables)
+    base = None
+    if soilprop == "computed":  # the SOILDYN baseline: COARSE of the layers, MEINF of the treatment
+        from agrijax.io.dssat.native_n import soil_n_properties, sol_n_columns
+        from agrijax.io.dssat.texture import soildyn_sand, texture_class
+
+        q = soil_n_properties(sol_n_columns(prof), soil)
+        assert q.nl == nl, (key, q.nl, nl)
+        coarse = np.asarray(texture_class(q.clay, soildyn_sand(q.clay, q.silt), q.silt).coarse, bool)
+        base = {"coarse": coarse, "meinf": switches(xf, trno).infil}
+    return NSoilRun(
+        key, x, out, soil_params, n_soil, hourly, seasinit, tables, props.series, props.first, base
+    )
+
+
+def first_record(r: NSoilRun) -> Any:
+    """The season's first record PS1 of ``r``: the water side's with ``BD``, ``KG2PPM``, ``OC`` of the
+    first record (:attr:`NSoilRun.soil_first`)."""
+    from agrijax.processes.soil_dyn import soil_record
+
+    rec = r.x.soil_record()
+    if r.soil_first is None:
+        return rec
+    keep = {k: getattr(rec, k) for k in ("dlayr", "ds", "ll", "dul", "sat", "swcn", "cn", "swcon")}
+    return soil_record(**keep, **{k: jnp.asarray(v) for k, v in r.soil_first.items()})
+
+
+def soil_dyn_params_of(r: NSoilRun) -> Any:
+    """The ``SOILDYN`` baseline of ``r`` (``soilprop="computed"``): the first record, ``COARSE``,
+    ``MEINF``, the record stored as ``REAL*4``."""
+    from agrijax.processes.soil_dyn import SoilDynParams
+
+    assert r.soildyn_base is not None, r.key
+    return SoilDynParams.of_record(
+        first_record(r), coarse=r.soildyn_base["coarse"], meinf=r.soildyn_base["meinf"], real4=True
+    )
 
 
 def soil_params_of(r: NSoilRun) -> dict[str, Any]:
     """The second form's params: the maize free run's, the DSSAT nitrogen coefficients, the soil modules'."""
     x = r.x
+    sd = soil_dyn_params_of(r) if r.soildyn_base else None
     return n_day_params(
         x.site, x.params_crop, ksevap=x.ksevap, ktrans=x.ksevap if x.ktrans is None else x.ktrans, c4=bool(x.c4),
-        **r.soil_params,
+        soil_dyn=sd, **r.soil_params,
     )  # fmt: skip
 
 
@@ -853,6 +918,10 @@ def soil_forcing_of(r: NSoilRun, n: int | None = None) -> dict[str, Any]:
     """The second form's forcing over ``n`` days (the maize free run's, ``n_soil`` and ``hourly``)."""
     n = r.n_days if n is None else int(n)
     f = r.x.forcing(n)
+    if r.soil_series is not None:  # the record from the nitrogen-on tables
+        f["soil_dyn"] = f["soil_dyn"].replace(
+            **{k: _pad(jnp.asarray(v), n) for k, v in r.soil_series.items()}
+        )
     f["n_soil"] = jax.tree.map(lambda a: _pad(a, n), r.n_soil)
     f["hourly"] = jax.tree.map(lambda a: _pad(a, n), r.hourly)
     return f
@@ -861,19 +930,27 @@ def soil_forcing_of(r: NSoilRun, n: int | None = None) -> dict[str, Any]:
 def soil_state_of(r: NSoilRun, params: dict[str, Any]) -> dict[str, Any]:
     """The morning state of the first day: the water side's, the crop with nitrogen on and the soil
     modules' season initialisation."""
+    from agrijax.processes.soil_dyn import soil_record
+
     soil = r.x.soil_state(params)
+    if r.soil_first is not None:  # the first record's BD, KG2PPM, OC
+        rec = soil["bucket"].soil_prop
+        keep = {k: getattr(rec, k) for k in ("dlayr", "ds", "ll", "dul", "sat", "swcn", "cn", "swcon")}
+        first = {k: jnp.asarray(v) for k, v in r.soil_first.items()}
+        soil["bucket"] = soil["bucket"].replace(soil_prop=soil_record(**keep, **first))
     return n_initial_state(
         crop=CeresMaizeNState.initial(params["crop"], 1, nitrogen=True), **soil, soil_n="computed", params=params,
-        seasinit=r.seasinit,
+        seasinit=r.seasinit, soilprop=r.soilprop_form,
     )  # fmt: skip
 
 
-@functools.lru_cache(maxsize=4)
-def soil_model(mesev: str) -> Any:
-    """The compiled second form with its daily outputs for the soil evaporation ``mesev``."""
-    return day_dssat486_n(N_SLOT, soil_n="computed").compile(
-        n_day_processes(N_SLOT, mesev=mesev, soil_n="computed"),
-        outputs=n_day_outputs(N_SLOT, soil_n="computed"),
+@functools.lru_cache(maxsize=8)
+def soil_model(mesev: str, soilprop: str = "series") -> Any:
+    """The compiled second form with its daily outputs for the soil evaporation ``mesev`` and the soil
+    properties ``soilprop`` (the slot's series, or ``SOILDYN`` computed)."""
+    return day_dssat486_n(N_SLOT, soil_n="computed", soilprop=soilprop).compile(
+        n_day_processes(N_SLOT, mesev=mesev, soil_n="computed", soilprop=soilprop),
+        outputs=n_day_outputs(N_SLOT, soil_n="computed", soilprop=soilprop),
         exact_lags=True,
     )
 
@@ -1035,7 +1112,7 @@ def simulate_soil(
     ``es_view``: ``"entry"`` runs the model's own ``solutes.rate``; ``"pd1"`` and ``"spam"`` run
     ``SoilNi`` RATE on the view here, with the view's ``10 PD1`` (equal to ``"entry"`` bit for bit: the
     substitution's check) or with SPAM's mm value (the ES round trip's effect on ``OXLAYER``, measured by
-    the the computed-soil free run test; not the model's wiring)."""
+    the computed-soil free run test; not the model's wiring)."""
     from agrijax.core.ports import bind
     from agrijax.core.state import set_path
     from agrijax.models.day_dssat486_n import SOLUTES_PORTS, _ports
@@ -1049,10 +1126,11 @@ def simulate_soil(
     if es_view not in ("entry", "pd1", "spam"):
         raise ValueError(f"es_view {es_view!r}: entry, pd1 or spam")
     p = soil_params_of(r) if params is None else params
-    model = soil_model(r.x.mesev)
+    model = soil_model(r.x.mesev, r.soilprop_form)
     procs = model.processes
     i = model.names.index("solutes.rate")
-    outputs = n_day_outputs(N_SLOT, soil_n="computed")
+    outputs = n_day_outputs(N_SLOT, soil_n="computed", soilprop=r.soilprop_form)
+    computed_sp = r.soilprop_form == "computed"
 
     ledger = n_ledger()
 
@@ -1065,7 +1143,9 @@ def simulate_soil(
     def body(s: Any, ft: Any) -> tuple[Any, Any]:
         for proc in procs[:i]:
             s = proc(s, p, ft)
-        view = solutes_day_forcing(s, ft, slot=N_SLOT)
+        view = solutes_day_forcing(
+            s, ft, slot=N_SLOT, soil=get_path(s, "iface.soil_prop") if computed_sp else None
+        )
         entry = RateEntry(
             forcing=view, sw=get_path(s, "soil_water.theta"), st=get_path(s, "iface.soil_temp_dssat.st"),
             xhlai=get_path(s, f"iface.canopy.{N_SLOT}.lai")[..., 0], msalb=get_path(s, "iface.soil_albedo.msalb"),

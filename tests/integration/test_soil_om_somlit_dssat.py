@@ -3,7 +3,7 @@
 
 ``SOILDYN`` RATE forms the organic-matter change ``dSOM`` of its soil-property update from
 ``SomLit`` (S/SoilUtilities/SOILDYN.for:1026-1052) and keeps ``SomLitC``; the nitrogen side replays
-the resulting ``BD``, ``DLAYR``, ``DUL``, ``LL``, ``SAT``, ``KG2PPM`` (the ``soilprop_n_on`` table, as
+the resulting ``BD``, ``DLAYR``, ``DUL``, ``LL``, ``SAT``, ``KG2PPM`` (the ``soil_props_on`` table, as
 decided). This test makes the replay consistent with the computed organic matter: on the dumped
 treatments ``soil_om`` runs the season chained (``soilorg_init``, then ``soilorg_rate`` and
 ``soilorg_integr`` every day on its own pools, the ports and the soil of each dumped call), and

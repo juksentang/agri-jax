@@ -16,7 +16,7 @@ Per treatment (``<data-dir>/n/validation/n_day/n_day_free_{default,all}.json``):
 * the seasonal ``NUCM`` (uptake), ``NLCM`` (leaching) and ``NICM`` (inorganic nitrogen applied) of the
   one-treatment reference run (``$AGRI_JAX_DATA/n/ref_n_on_trt/<key>/Summary.OUT``) within
   :data:`SEASONAL_BOUND` (the measured bound and a margin);
-* the date-shift record (``sets/rn4_date_shifts.json``): on SIAZ9501 t03 and SIAZ9601 t07 the maturity date of the
+* the date-shift record (``sets/date_shifts.json``): on SIAZ9501 t03 and SIAZ9601 t07 the maturity date of the
   nitrogen-on run, set by the early-maturity rule of ``MZ_GROSUB`` (``CARBO``, ``CMAT``, ``EMAT``,
   MZ_GROSUB.for:1492-1507), is the reference's, and the computed ``CMAT`` and ``EMAT`` equal the
   reference's ``X_CMAT``, ``X_EMAT`` (``<key>_grosub_n_on.npz``) on every day of the table before the
@@ -56,6 +56,7 @@ import pytest
 from agrijax.calib.workflow import DSSAT_YIELD_RTOL
 from agrijax.core.units import KG_HA_PER_G_M2
 from agrijax.io.dssat import read_summary
+from agrijax.port.data_layout import data_path
 from agrijax.sites.dssat_free_run import free_run_inputs, run_reference
 
 pytestmark = [
@@ -74,9 +75,9 @@ SEASONAL_BOUND = {"NUCM": 1.0, "NLCM": 1.0, "NICM": 1.0}
 KNOWN: dict[str, dict[str, str]] = {}
 #: the gated criteria of a row
 GATED = ("yield_ok", "dates_ok", "NSTD", "NUCM", "GNAD", "ledger_ok", "seasonal_ok", "date_shift_ok")
-#: the date-shift treatments (``sets/rn4_date_shifts.json``)
+#: the date-shift treatments (``sets/date_shifts.json``)
 DATE_SHIFT_KEYS = ("SIAZ9501_t03", "SIAZ9601_t07")
-DATE_SHIFT_FILE = Path("n") / "sets" / "rn4_date_shifts.json"
+DATE_SHIFT_FILE = "n/sets/date_shifts.json"
 #: CARBO of the free run against the reference's (relative, floor 1e-3 g plant-1): the free run's drift
 #: of the day's assimilate, the 1 % of the nitrogen readouts (measured on SIAZ9501 t03 and SIAZ9601 t07:
 #: at most 4.0e-3 before maturity); CMAT and EMAT, the counters the rule decides on, are compared exactly
@@ -104,7 +105,7 @@ def _seasonal(data_dir: Path, r: h.NSoilRun, o: dict[str, Any]) -> dict[str, Any
 def _date_shift(data_dir: Path, r: h.NSoilRun, o: dict[str, Any]) -> dict[str, Any]:
     if r.key not in DATE_SHIFT_KEYS:
         return {"date_shift_ok": True}
-    shifts = json.loads((data_dir / DATE_SHIFT_FILE).read_text())[r.key]
+    shifts = json.loads(data_path(data_dir, DATE_SHIFT_FILE).read_text())[r.key]
     g = h.load_table(data_dir, r.key, "grosub_n_on")
     pos = {int(d): i for i, d in enumerate(r.days)}
     # the days of the rule: before the maturity stage (on the ISTAGE 6 days the reference's MZ_GROSUB
@@ -323,7 +324,7 @@ def static_table(published_runs: dict[str, Path], data_dir: Path) -> list[dict[s
 
 @pytest.mark.slow
 def test_static_soil_reported(static_table) -> None:
-    """The static soil on the 43 (reported, not gated): the the free-run test criteria against ``dscsm048``, the
+    """The static soil on the 43 (reported, not gated): the free-run test criteria against ``dscsm048``, the
     difference to the replayed soil and the ``dscsm048`` check of a calibration on both soils."""
     rows = static_table
     assert len(rows) == h.N_ON_COUNT

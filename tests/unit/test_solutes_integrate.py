@@ -39,6 +39,10 @@ from agrijax.processes.solutes.integrate import soilni_integr
 from agrijax.processes.solutes.model import soilni_rate
 from agrijax.processes.solutes.state import SolutesForcing, SolutesParams, SolutesState
 
+pytestmark = pytest.mark.allow_skip(
+    reason="the float64 cases need jax_enable_x64 (skipped in the float32 tier)"
+)
+
 X64 = pytest.mark.skipif(not jax.config.jax_enable_x64, reason="float64 needs x64")
 NL = 8
 NLAYR = 6

@@ -51,7 +51,7 @@ from agrijax.iface.contract.dssat_day_n import (
 from agrijax.iface.crop import CropNUptake, CropSoilNIn
 from agrijax.iface.nitrogen import N_PORT_ROWS
 from agrijax.iface.soil import NodeNUptake, SoilMineralN
-from agrijax.models.day_dssat486 import DssatSite, day_dssat486, day_processes
+from agrijax.models.day_dssat486 import DssatSite, day_dssat486, day_processes, site_soil_record
 from agrijax.models.day_dssat486_n import (
     day_dssat486_n,
     n_day_outputs,
@@ -78,10 +78,11 @@ from agrijax.testing.conformance._builtin import crop as crop_case
 from agrijax.testing.conformance._builtin.ceres_maize_n import soil_n_forcing
 
 SLOT = "maize"
-#: the maize day's nine lags (tests/unit/test_day_dssat486.py)
-MAIZE_LAGS = 9
+#: the maize day's ten lags (tests/unit/test_day_dssat486.py)
+MAIZE_LAGS = 10
 #: the integration phase of the day, in LAND.for / MZ_CERES.for / MZ_GROSUB.for order
 INTEGR = (
+    "soil_dyn.integr",
     "soil_water.integrate",
     "solutes.forcing_replay",
     "crops.maize.layers_in",
@@ -318,7 +319,7 @@ def _inputs(n_crop: int = 1, dtype: Any = jnp.float64, scale: float = 1.0):
     soil = params["soil"].soil
     sw0 = soil.ll + 0.7 * (soil.dul - soil.ll)
     state = n_initial_state(
-        bucket=BucketState.initial(sw0, dtype=dtype),
+        bucket=BucketState.initial(sw0, soil_prop=site_soil_record(_site()), dtype=dtype),
         soil_evap=SoilEvapState.initial(sw0, soil.dlayr, soil.ds, soil.dul, soil.ll, params["evap"].u),
         crop=CeresMaizeNState.initial(params["crop"], n_crop, nitrogen=True),
         rootwu=RootwuState.initial(n_crop, int(sw0.shape[-1]), dtype),
@@ -535,6 +536,7 @@ from agrijax.models.day_dssat486_n_adapters import (  # noqa: E402
     stemp_seasinit_weather,
     stemp_tav_tamp,
 )
+from agrijax.processes.soil_dyn import SoilDynParams, soil_record  # noqa: E402
 from agrijax.processes.soil_heat.stemp import SoilTempParams, SoilTempWeather  # noqa: E402
 from agrijax.processes.soil_om.state import SoilOmParams  # noqa: E402
 from agrijax.processes.solutes.integrate import INTEGR_FORCING  # noqa: E402
@@ -544,6 +546,7 @@ from agrijax.processes.solutes.state import SolutesForcing, SolutesParams  # noq
 #: the RATE and INTEGR phases of the second form (LAND.for, SOIL.for:127-167, SPAM.for:248-261)
 RATE_SOIL = (
     "soil_water.albedo",
+    "soil_dyn.som_rate",
     "soil_water.rate",
     "soil_om.rate",
     "solutes.rate",
@@ -556,7 +559,7 @@ RATE_SOIL = (
     "water_supply.maize.rootwu",
     "spam.xtract",
 )
-INTEGR_SOIL = ("soil_water.integrate", "soil_om.integr", "solutes.integr", *INTEGR[2:])
+INTEGR_SOIL = ("soil_dyn.integr", "soil_water.integrate", "soil_om.integr", "solutes.integr", *INTEGR[3:])
 #: the lag table of the second form beyond the first's, row by row (reader, path)
 SOIL_LAGS = (
     ("soil_om.rate", "iface.crop_residue.{slot}"),
@@ -645,8 +648,8 @@ def test_both_forms_are_consistent_and_registered() -> None:
 def test_the_first_form_is_unchanged() -> None:
     """The replay form keeps its committed table, lags and ports (the second form is a table of its own)."""
     assert [e.row for e in N_DAY_TABLE] == [
-        "D1", "D2", "D3a", "D3", "D4", "D5a", "D5b", "D5", "D6", "D7n", "D8", "D9", "N1", "D10", "D11",
-        "D12", "N2", "N3", "N4", "D13n", "N5", "N6", "N7", "D14n", "D15", "N8", "D16", "D17",
+        "D1", "D2", "D3a", "D3b", "D3", "D4", "D5a", "D5b", "D5", "D6", "D7n", "D8", "D9a", "D9", "N1", "D10",
+        "D11", "D12", "N2", "N3", "N4", "D13n", "N5", "N6", "N7", "D14n", "D15", "N8", "D16", "D17",
     ]  # fmt: skip
     assert N_DAY_LAGS == (*DSSAT_DAY_LAGS, *N_CARRIED_LAGS)
     assert set(N_PORTS) == {*DSSAT_PORTS, *N_OWN}
@@ -785,6 +788,8 @@ def test_the_wrappers_read_the_kernel_and_the_forcing_view() -> None:
 # ------------------------------------------------------------------ synthetic inputs of the second form
 N_SOIL_DAYS = 3
 _BD = np.linspace(1.3, 1.55, len(crop_case.DLAYR))
+#: the synthetic profile's organic carbon [%] (the ``SoilOmInitial`` of :func:`soil_inputs`)
+_OC = np.linspace(1.1, 0.2, len(crop_case.DLAYR))
 
 
 def soil_inputs(
@@ -794,11 +799,15 @@ def soil_inputs(
     residue: bool = False,
     seed: int = 7,
     dtype: Any = jnp.float64,
+    soilprop: str = "series",
+    meinf: str = "R",
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """``(params, forcing, state)`` of a synthetic season of the second form: the crop conformance
     season on a free soil, its SOILPROP replay the static soil, the soil nitrogen of a sandy profile,
     the fertiliser ``fert`` (``none``; ``split_urea``: urea on days 5 and 40, incorporated) and an
-    incorporated residue on day 10 (``residue``)."""
+    incorporated residue on day 10 (``residue``). ``soilprop="computed"``: the day with ``SOILDYN``
+    computed (params ``soil_dyn`` on the static soil with the profile's ``BD`` and ``OC``, ``MEINF``
+    ``meinf``, no layer coarse; the season-start record with that ``BD`` and ``OC``)."""
     a = lambda x: jnp.asarray(np.asarray(x, dtype=float), dtype)  # noqa: E731
     dl = np.asarray(crop_case.DLAYR)
     nl, ds = dl.size, np.cumsum(dl)
@@ -832,7 +841,7 @@ def soil_inputs(
     day_soil = jax.tree.map(lambda x: jnp.broadcast_to(jnp.asarray(x), (n_days, *jnp.shape(x))), soil)
     bf = BucketForcing(
         rain=a(rain), tmax=f.tmax, irrigation=z, mulch=MulchForcing(mass=z, cover=z, new_mass=z, watfac=z),
-        soil=day_soil, dlayr_end=day_soil.dlayr,
+        soil=day_soil,
     )  # fmt: skip
     tavg = (np.asarray(f.tmax) + np.asarray(f.tmin)) / 2.0
     weather = SpamWeather(
@@ -878,12 +887,19 @@ def soil_inputs(
         "hourly": hourly,
     }
     sw0 = soil.ll + 0.7 * (soil.dul - soil.ll)
+    record = site_soil_record(site)
+    if soilprop == "computed":
+        record = soil_record(
+            **{k: getattr(record, k) for k in ("dlayr", "ds", "ll", "dul", "sat", "swcn", "cn", "swcon")},
+            bd=a(_BD), oc=a(_OC),
+        )  # fmt: skip
+        params["soil_dyn"] = SoilDynParams.of_record(record, meinf=meinf)
     seasinit = NSoilSeasinit(
         ds=a(ds), dlayr=a(dl), bd=a(_BD), ll=a(site.ll), dul=a(site.dul),
         weather=SoilTempWeather(doy=a(doy[0]), srad=f.srad[0], tmax=f.tmax[0], tavg=hourly.tgroav[0]),
     )  # fmt: skip
     state = n_initial_state(
-        bucket=BucketState.initial(sw0, dtype=dtype),
+        bucket=BucketState.initial(sw0, soil_prop=record, dtype=dtype),
         soil_evap=SoilEvapState.initial(sw0, soil.dlayr, soil.ds, soil.dul, soil.ll, params["evap"].u),
         crop=CeresMaizeNState.initial(params["crop"], 1, nitrogen=True),
         rootwu=RootwuState.initial(1, nl, dtype),
@@ -892,6 +908,7 @@ def soil_inputs(
         soil_n="computed",
         params=params,
         seasinit=seasinit,
+        soilprop=soilprop,
     )
     return params, forcing, state
 
@@ -1069,7 +1086,7 @@ def test_the_forcing_view_follows_the_computed_state(bump) -> None:
 
 
 def test_the_forcing_view_ignores_a_replayed_driver_table() -> None:
-    """A replayed table of the soil drivers in the forcing (the the soil-nitrogen season test drivers, ``SolutesForcing``) does not
+    """A replayed table of the soil drivers in the forcing (the soil-nitrogen season test drivers, ``SolutesForcing``) does not
     reach the view; only the labelled SOILPROP replay does."""
     state, ft = _view_inputs()
     base = solutes_day_forcing(state, ft, slot=SLOT)
@@ -1253,7 +1270,7 @@ def _soilprop_tables(days: np.ndarray, scale: float = 1.0) -> dict[str, dict[str
     tile = lambda v: np.tile(np.asarray(v, np.float64) * scale, (n, 1))  # noqa: E731
     return {
         "soil_drivers": {"date": days, "SP_BD": tile(_BD)},
-        "soilprop_n_on": {"date": days, "KG2PPM": tile(10.0 / (_BD * site.dlayr)), "DS": tile(site.ds),
+        "soil_props_on": {"date": days, "KG2PPM": tile(10.0 / (_BD * site.dlayr)), "DS": tile(site.ds),
                           "DLAYR": tile(site.dlayr), "LL": tile(site.ll), "DUL": tile(site.dul)},
     }  # fmt: skip
 
@@ -1299,7 +1316,7 @@ def _with_static_soil(forcing: dict[str, Any], sp: Any, site: Any) -> dict[str, 
     soil = forcing["soil"].soil
     tile = lambda v: jnp.broadcast_to(jnp.asarray(v, soil.dul.dtype), (n, *np.shape(v)))  # noqa: E731
     day = soil.replace(**{k: tile(getattr(site, k)) for k in ("dlayr", "ds", "ll", "dul", "sat")})
-    return {**forcing, "soil": forcing["soil"].replace(soil=day, dlayr_end=day.dlayr),
+    return {**forcing, "soil": forcing["soil"].replace(soil=day),
             "n_soil": forcing["n_soil"].replace(bd=sp.bd, kg2ppm_integr=sp.kg2ppm_integr)}  # fmt: skip
 
 

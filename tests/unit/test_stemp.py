@@ -42,6 +42,10 @@ from agrijax.processes.soil_heat import (
     stemp_initial,
 )
 
+pytestmark = pytest.mark.allow_skip(
+    reason="the float64 cases need jax_enable_x64 (skipped in the float32 tier)"
+)
+
 X64 = pytest.mark.skipif(not jax.config.jax_enable_x64, reason="float64 needs x64")
 DTYPES = [jnp.float32, pytest.param(jnp.float64, marks=X64)]
 N_DAYS = 40

@@ -10,7 +10,7 @@ Two sources, both outside the repository under ``<data-dir>/n``:
   port's state, parameters and forcing of one call from the entry values; the dump tests compare the
   exit values.
 * **daily replay tables** (``dumps/tables/ceres_n486/<key>_{soil_drivers,plant_drivers,soil_n,
-  soilprop_n_on}.npz``): the drivers of whole seasons on every treatment of the nitrogen-on set,
+  soil_props_on}.npz``): the drivers of whole seasons on every treatment of the nitrogen-on set,
   :func:`season_drivers`; each input of ``soil_om.rate`` is named with its table, field and phase in
   :data:`DRIVER_TABLE`.
 """
@@ -27,6 +27,7 @@ from solutes_season_harness import CallDump, call_dump
 from agrijax.iface.crop import CropResidueOut
 from agrijax.iface.nitrogen import SoilNConc, SoilNInitial, SoilOmAdditions, SoilOmInitial, SomNFlux
 from agrijax.iface.surface import DssatSoilTemperature
+from agrijax.port.data_layout import data_name
 from agrijax.processes.soil_om.state import SoilOmForcing, SoilOmParams, SoilOmState
 
 __all__ = [
@@ -64,7 +65,7 @@ DRIVER_TABLE: dict[str, tuple[str, str, str]] = {
     "soil_n_conc.nh4_ppm (PN7)": ("soil_n", "NH4", "SoilNi INTEGR exit of day d-1"),
     "soil_n_conc.kg2ppm (PN7)": ("soil_n", "SP_KG2PPM", "SoilNi INTEGR exit of day d-1"),
     "residue (P18)": ("plant_drivers", "SENESCE%RESWT, SENESCE%RESE", "MZ_NUPTAK exit of day d-1"),
-    "dlayr, ll, dul, sat": ("soilprop_n_on", "DLAYR, LL, DUL, SAT", "SOILDYN INTEGR exit of day d-1"),
+    "dlayr, ll, dul, sat": ("soil_props_on", "DLAYR, LL, DUL, SAT", "SOILDYN INTEGR exit of day d-1"),
 }
 
 
@@ -236,7 +237,7 @@ class Table:
 
 
 def table(data_dir: Path, key: str, name: str, tables: Path = TABLES) -> Table | None:
-    p = data_dir / tables / f"{key}_{name}.npz"
+    p = data_dir / tables / f"{key}_{data_name(data_dir, name)}.npz"
     return Table(p) if p.is_file() else None
 
 
@@ -272,7 +273,7 @@ def season_drivers(data_dir: Path, key: str) -> SeasonDrivers | None:
     sd = table(data_dir, key, "soil_drivers")
     sn = table(data_dir, key, "soil_n")
     pd = table(data_dir, key, "plant_drivers")
-    sp = table(data_dir, key, "soilprop_n_on")
+    sp = table(data_dir, key, "soil_props_on")
     if sd is None or sn is None or pd is None or sp is None:
         return None
     dates = sd.date
@@ -362,7 +363,7 @@ def om_season(
     sd = table(data_dir, key, "soil_drivers", tables)
     sn = table(data_dir, key, "soil_n", tables)
     pd = table(data_dir, key, "plant_drivers", tables)
-    sp = table(data_dir, key, "soilprop_n_on", tables)
+    sp = table(data_dir, key, "soil_props_on", tables)
     exp, t = key.split("_t")
     trno = int(t[:2]) if trno is None else trno
     fx = data_dir / "n" / "exp" / "n_on" / exp / f"{exp}.MZX" if filex is None else filex
@@ -380,7 +381,7 @@ def om_season(
     n_ini, _ = soil_n_inputs(fx, trno, prof, soil, days=days, fertilizer_file=std / "FERCH048.SDA",
                              dtype=jnp.float32)  # fmt: skip
     om_ini, adds = soil_om_inputs(
-        fx, trno, prof, soil, days=days, residue_file=std / "RESCH048.SDA",
+        fx, trno, prof, soil, days=days, crop="MZ", residue_file=std / "RESCH048.SDA",
         fertilizer_file=std / "FERCH048.SDA", dtype=jnp.float32,
     )  # fmt: skip
     nl = soil.nl

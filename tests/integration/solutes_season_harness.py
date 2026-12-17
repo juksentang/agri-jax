@@ -9,7 +9,7 @@ Two sources, both outside the repository under ``<data-dir>/n``:
   (``out.``). :func:`call_dump`, :func:`rate_inputs`, :func:`integr_inputs` rebuild the port's state,
   parameters and forcing of one call from the entry values; the dump tests compare the exit values.
 * **daily replay tables** (``dumps/tables/ceres_n486/<key>_{soil_drivers,plant_drivers,soil_n,spam_n_on,
-  soilprop_n_on}.npz``) and the N-on water tables (``n_on/validation/aj_det/tables/<key>_spam_in.npz``,
+  soil_props_on}.npz``) and the N-on water tables (``n_on/validation/aj_det/tables/<key>_spam_in.npz``,
   the soil albedo ``MSALB`` of the oxidation layer): the drivers of whole seasons on every treatment
   of the N-on treatment set, :func:`season_inputs`; each input of ``solutes.rate`` and
   ``solutes.integr`` is named with its port (or the forcing, or the module's own state), table, field
@@ -32,6 +32,7 @@ from agrijax.iface.crop import CanopyRecord
 from agrijax.iface.nitrogen import SoilNAdditions, SoilNConc, SoilNInitial, SomNFlux
 from agrijax.iface.soil import NodeNUptake, SoilMineralN
 from agrijax.iface.surface import DssatSoilTemperature, SoilAlbedo
+from agrijax.port.data_layout import data_name
 from agrijax.processes.solutes.state import SolutesForcing, SolutesParams, SolutesState
 
 __all__ = [
@@ -305,13 +306,13 @@ def integr_inputs(soilni: CallDump, j: int, ox: CallDump | None = None) -> Input
 # ------------------------------------------------------------------------------- whole seasons
 #: the tables of one treatment (``<key>_<name>.npz`` under the tables directory)
 TABLES = Path("n") / "dumps" / "tables" / "ceres_n486"
-SEASON_TABLES: tuple[str, ...] = ("soil_drivers", "plant_drivers", "soil_n", "spam_n_on", "soilprop_n_on")
+SEASON_TABLES: tuple[str, ...] = ("soil_drivers", "plant_drivers", "soil_n", "spam_n_on", "soil_props_on")
 #: the N-on water tables of SPAM's inputs (``<key>_spam_in.npz``: the soil albedo ``MSALB``)
 SPAM_IN = Path("n") / "n_on" / "validation" / "aj_det" / "tables"
 #: the treatment sets and the day sets
 N_SETS = Path("n") / "sets"
 #: the key of the N-on treatment set in ``sets.json``
-N_ON_SET = "A_N"
+N_ON_SET = "maize_n"
 #: printed reference: the one-treatment N-on runs
 REF_TRT = Path("n") / "ref_n_on_trt"
 #: urea in a layer above which an application switches the hydrolysis on (SOILNI.for:367)
@@ -359,10 +360,10 @@ DRIVER_TABLE: dict[str, Driver] = {
     "forcing.snow": Driver("soil_drivers", "SNOW", "RATE, row d"),
     "forcing.bd": Driver("soil_drivers", "SP_BD", "RATE (phase soil), row d"),
     "forcing.dlayr": Driver("soil_drivers", "SP_DLAYR", "RATE (phase soil), row d"),
-    "forcing.ll": Driver("soilprop_n_on", "LL", "RATE (phase soil), row d-1"),
-    "forcing.dul": Driver("soilprop_n_on", "DUL", "RATE (phase soil), row d-1"),
-    "forcing.sat": Driver("soilprop_n_on", "SAT", "RATE (phase soil), row d-1"),
-    "forcing.kg2ppm_integr": Driver("soilprop_n_on", "KG2PPM", "INTEGR (phase soil_integr), row d"),
+    "forcing.ll": Driver("soil_props_on", "LL", "RATE (phase soil), row d-1"),
+    "forcing.dul": Driver("soil_props_on", "DUL", "RATE (phase soil), row d-1"),
+    "forcing.sat": Driver("soil_props_on", "SAT", "RATE (phase soil), row d-1"),
+    "forcing.kg2ppm_integr": Driver("soil_props_on", "KG2PPM", "INTEGR (phase soil_integr), row d"),
     "forcing.yrdoy": Driver("soil_drivers", "date", "RATE, row d"),
     "forcing.es": Driver("soil_drivers", "ES", "RATE, row d (yesterday's SPAM)"),
     "forcing.srad": Driver("soil_drivers", "SRAD_W", "RATE, row d"),
@@ -402,7 +403,7 @@ DRIVER_TABLE: dict[str, Driver] = {
     "initial.oc": Driver("DSSAT48.INP", "*SOIL first tier, OC (SOILDYN estimate below 1e-3)", "SEASINIT"),
     "initial.no3_init": Driver("DSSAT48.INP", "*INITIAL CONDITIONS, SNO3 (SoilNi_init.for:97-100)", "SEASINIT"),
     "initial.nh4_init": Driver("DSSAT48.INP", "*INITIAL CONDITIONS, SNH4 (SoilNi_init.for:97-100)", "SEASINIT"),
-    "seasinit.dlayr": Driver("soilprop_n_on", "DLAYR", "SEASINIT soil, row 0"),
+    "seasinit.dlayr": Driver("soil_props_on", "DLAYR", "SEASINIT soil, row 0"),
     "seasinit.bd": Driver("soil_drivers", "SP_BD", "SEASINIT soil (BD1 of FLOOD_CHEM; KG2PPM), row 0"),
     "seasinit.kg2ppm": Driver(
         "derived", "10 / (BD DLAYR) of seasinit.bd, seasinit.dlayr, formed by soilni_init (SOILDYN.for:997)",
@@ -412,7 +413,7 @@ DRIVER_TABLE: dict[str, Driver] = {
         "derived", "SEASINIT_ST = 0 of soilni_init (no soil temperature before STEMP's SEASINIT; asserted on the "
         "dumps)", "SEASINIT", "own state",
     ),
-    "state.swef": Driver("soilprop_n_on", "DLAYR", "SEASINIT DLAYR(1), row 0"),
+    "state.swef": Driver("soil_props_on", "DLAYR", "SEASINIT DLAYR(1), row 0"),
 }  # fmt: skip
 
 
@@ -420,7 +421,7 @@ def load_tables(data_dir: Path, key: str) -> dict[str, dict[str, np.ndarray]] | 
     """The season tables of ``key`` as ``{table: {field: array, "date": dates}}`` (``None`` if one is missing)."""
     out: dict[str, dict[str, np.ndarray]] = {}
     for t in SEASON_TABLES:
-        p = data_dir / TABLES / f"{key}_{t}.npz"
+        p = data_dir / TABLES / f"{key}_{data_name(data_dir, t)}.npz"
         if not p.is_file():
             return None
         z = np.load(p, allow_pickle=False)
@@ -518,7 +519,7 @@ def uptake_fill(dates: np.ndarray, plant: dict[str, np.ndarray]) -> UptakeFill:
 
 #: the one-treatment N-on runs with their model input file ``DSSAT48.INP`` (the runs of
 #: :data:`REF_TRT`: the same ``SoilNi.OUT``)
-INP_RUNS = Path("n") / "rn3" / "plain_on"
+INP_RUNS = "n/runs_plain_on"
 #: SOILDYN's defaults of the soil chemistry (``S/SoilUtilities/SOILDYN.for:523-560``): pH outside
 #: ``(PH_MIN, PH_MAX]``, ``CEC`` and ``ADCOEF`` at or below 0
 PH_MIN, PH_MAX, PH_DEFAULT, CEC_DEFAULT = 1.0, 10.0, 7.0, 15.5
@@ -645,13 +646,13 @@ class Season(NamedTuple):
 def season_inputs(t: dict[str, dict[str, np.ndarray]], initial: SoilNInitial) -> Season:
     """The season drivers of :data:`DRIVER_TABLE` for one treatment. The season starts from
     ``soilni_init`` on ``initial`` (the ``SoilNInitial`` of the treatment) and the SEASINIT soil
-    (``soilprop_n_on`` row 0, its ``KG2PPM`` formed by ``soilni_init``, soil temperature 0:
+    (``soil_props_on`` row 0, its ``KG2PPM`` formed by ``soilni_init``, soil temperature 0:
     ``SoilNi_init`` runs before STEMP's SEASINIT, so ``TFNITY`` starts at 0); ``DLAG``, ``NDAYS_WET``, the NO pulse buffers and the season
     accumulators start as ``SoilNi``'s SEASINIT sets them. The fertiliser types carry no inhibitor
     (asserted: :data:`INHIBITOR_FERTYPES`)."""
     from agrijax.processes.solutes.init import solutes_initial
 
-    sd, sp, pl = t["soil_drivers"], t["soilprop_n_on"], t["plant_drivers"]
+    sd, sp, pl = t["soil_drivers"], t["soil_props_on"], t["plant_drivers"]
     dates = sd["date"]
     assert np.array_equal(dates, sp["date"]) and np.array_equal(dates, t["soil_n"]["date"]), (
         "tables on different days"

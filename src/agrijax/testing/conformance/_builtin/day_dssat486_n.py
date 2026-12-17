@@ -2,7 +2,7 @@
 ``crop_iface/n_remap_in@dssat-4.8.6.0:faithful`` and ``crop_iface/publish_n_uptake@dssat-4.8.6.0:faithful``,
 and of its ROOTWU entry on the day's soil ``water_supply/rootwu_day_soil@dssat-4.8.6.0:faithful``.
 
-``crops.<slot>.n_remap_in`` of :mod:`agrijax.models.day_dssat486_n` hands the soil mineral nitrogen of
+``crops.<slot>.n_remap_in`` of :mod:`agrijax.models.day_dssat486_soil_n` hands the soil mineral nitrogen of
 the soil nodes (P19 ``iface.soil_n``, the DSSAT layers) to the crop's soil nitrogen record (P20)
 unchanged, and ``crops.<slot>.publish_n_uptake`` the crop's uptake (P21) to the record the soil
 nitrogen subtracts the next day (P22): in DSSAT-CSM the crop layers are the soil layers. The cases
@@ -23,15 +23,14 @@ from jaxtyping import Array
 from agrijax.core.state import Forcing, field
 from agrijax.iface.crop import CropNUptake, CropSoilNIn
 from agrijax.iface.soil import NodeNUptake, SoilMineralN
-from agrijax.models.day_dssat486_n_adapters import (
+from agrijax.models.day_dssat486_n_adapters import ROOTWU_DAY_SOIL_KEY, rootwu_day_soil
+from agrijax.models.day_dssat486_soil_n_adapters import (
     N_REMAP_IN_KEY,
     PUBLISH_N_UPTAKE_KEY,
-    ROOTWU_DAY_SOIL_KEY,
     NRemapInState,
     PublishNUptakeState,
     n_remap_in,
     publish_n_uptake,
-    rootwu_day_soil,
 )
 from agrijax.processes.soil_water.bucket import BucketForcing, BucketSoil
 

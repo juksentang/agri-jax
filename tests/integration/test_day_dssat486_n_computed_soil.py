@@ -18,7 +18,7 @@ Per treatment (``<data-dir>/n/validation/n_day/n_day_computed_soil_{default,all}
   SEASINIT's) against the ``ST`` of the soil-driver table on every layer within :data:`ST_BOUND`
   (one print unit of ``SoilTemp.OUT``, the bound of the ``STEMP`` printed-output test), the
   largest difference recorded;
-* what ``solutes.rate`` reads at its entry against the the soil-nitrogen season test drivers
+* what ``solutes.rate`` reads at its entry against the soil-nitrogen season test drivers
   (``solutes_season_harness.season_inputs``, the reference's entry values): the fields of its forcing
   view from the forcing (weather, ``SOILPROP``, additions) bit for bit; its carried ``KG2PPM`` against
   the reference's ``SOILPROP % KG2PPM`` at the ``SoilNi`` RATE entry bit for bit after the first day
@@ -64,7 +64,7 @@ GATED = ("yield_ok", "dates_ok", "NSTD", "NUCM", "GNAD", "st_ok", "forcing_exact
 FORCING_FIELDS = ("rain", "srad", "tmax", "tmin", "yrdoy", "bd", "dlayr", "ll", "dul", "sat", "kg2ppm_integr")
 #: the entry values that follow the day's computed state: the view's (``drn``, ``upflow``, ``snow``,
 #: ``es``) and the ports ``solutes.rate`` reads itself (``sw`` P7, ``st`` PC3, ``xhlai`` P6 ``lai``,
-#: ``msalb`` PD2), against the the soil-nitrogen season test drivers' fields and port records
+#: ``msalb`` PD2), against the soil-nitrogen season test drivers' fields and port records
 STATE_FIELDS = ("sw", "st", "drn", "upflow", "snow", "es", "xhlai", "msalb")
 #: the carried KG2PPM of the first day is SoilNi SEASINIT's 10 / (BD DLAYR) (SOILDYN.for:997), formed in
 #: float64 on the REAL*4 BD and DLAYR; the reference forms it in REAL*4, so the first day is compared
@@ -203,7 +203,7 @@ def _soilorg_rows(data_dir: Path, r: h.NSoilRun, o: dict[str, Any], s0: Any) -> 
     nl = r.x.nl
     add = r.n_soil.om_additions
     cw, cn = np.asarray(add.cum_res_wt), np.asarray(add.cum_res_n)
-    sp = r.tables["soilprop_n_on"]
+    sp = r.tables["soil_props_on"]
     at_sp = {int(d): i for i, d in enumerate(np.asarray(sp["date"]))}
     om, flux = o["soil_om"], o["som_flux"]
     bad: list[str] = []

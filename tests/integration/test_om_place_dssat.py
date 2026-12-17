@@ -2,7 +2,7 @@
 incorporated residue application against DSSAT-CSM v4.8.6.0.
 
 The reference: six runs of the nitrogen-on treatments with a fully incorporated residue (2000 kg ha-1
-of ``RE001`` or ``RE107``, 100 % to 15 cm; ``<data-dir>/n/rn7``: ``exp/<run>/`` the edited FileX,
+of ``RE001`` or ``RE107``, 100 % to 15 cm; ``<data-dir>/n/runs_residue``: ``exp/<run>/`` the edited FileX,
 ``ref/<run>/`` the printed run, ``dumps/cases/<ROUTINE>/<run>.npz`` the call dumps,
 ``tables/<run>_*.npz`` the replay tables of the same layout as the nitrogen-on set's). On each run:
 
@@ -46,6 +46,7 @@ from agrijax.io.dssat import read_filex
 from agrijax.io.dssat.native_management import switches, treatment_levels
 from agrijax.io.dssat.native_n import read_residue_table, residue_applications, residue_option
 from agrijax.io.dssat.native_soil import find_soil_profile, native_soil
+from agrijax.port.data_layout import data_name, data_path
 from agrijax.processes.soil_om.balance import organic_n_balance
 from agrijax.processes.soil_om.integrate import soilorg_integr
 from agrijax.processes.soil_om.model import soilorg_rate
@@ -53,7 +54,7 @@ from agrijax.sites.soil_om_inputs import om_place
 
 pytestmark = pytest.mark.allow_skip(reason="needs the incorporated-residue reference runs (cluster)")
 
-RUNS = Path("n") / "rn7"
+RUNS = "n/runs_residue"
 F32 = np.float32
 
 
@@ -67,7 +68,7 @@ def eng() -> Path:
 
 @pytest.fixture(scope="module")
 def runs(data_dir: Path) -> dict[str, dict]:
-    p = data_dir / RUNS / "ref" / "manifest.json"
+    p = data_path(data_dir, RUNS) / "ref" / "manifest.json"
     if not p.is_file():
         pytest.skip(f"no {p}")
     r = json.loads(p.read_text())["runs"]
@@ -76,14 +77,14 @@ def runs(data_dir: Path) -> dict[str, dict]:
 
 
 def _dump(data_dir: Path, routine: str, run: str) -> CallDump:
-    p = data_dir / RUNS / "dumps" / "cases" / routine / f"{run}.npz"
+    p = data_path(data_dir, RUNS) / "dumps" / "cases" / routine / f"{run}.npz"
     assert p.is_file(), p
     return CallDump(p)
 
 
 def _filex(data_dir: Path, run: str, meta: dict) -> Path:
     exp = meta["exp"]
-    return data_dir / RUNS / "exp" / run / exp / f"{exp}.MZX"
+    return data_path(data_dir, RUNS) / "exp" / run / exp / f"{exp}.MZX"
 
 
 def _ok(got: object, want: object, scale: float) -> np.ndarray:
@@ -191,7 +192,7 @@ def test_whole_runs(data_dir: Path, eng: Path, runs: dict[str, dict]) -> None:
             data_dir,
             eng,
             run,
-            tables=RUNS / "tables",
+            tables=Path(data_name(data_dir, RUNS)) / "tables",
             filex=_filex(data_dir, run, meta),
             trno=int(meta["trno"]),
         )
@@ -199,7 +200,7 @@ def test_whole_runs(data_dir: Path, eng: Path, runs: dict[str, dict]) -> None:
         assert np.asarray(season.forcing.additions.res_day).any(), run
         s0, _, integ = run_om(season)
         assert np.all(np.asarray(integ.mulchmass) == 0.0), run
-        dates, vals, unit = _read_out(data_dir / RUNS / "ref" / run / "SoilOrg.OUT")
+        dates, vals, unit = _read_out(data_path(data_dir, RUNS) / "ref" / run / "SoilOrg.OUT")
         pos = {int(d): i for i, d in enumerate(season.dates)}
         cw = np.asarray(season.forcing.additions.cum_res_wt)
         cn = np.asarray(season.forcing.additions.cum_res_n)
@@ -218,7 +219,7 @@ def test_whole_runs(data_dir: Path, eng: Path, runs: dict[str, dict]) -> None:
         last = _at(integ, season.dates.size - 1)
         cum_n = float(np.asarray(season.forcing.additions.cum_res_n)[-1])
         bal = organic_n_balance(last, cum_res_n=cum_n, last_senesced_n=season.last_senesced_n)
-        printed = _read_nobal(data_dir / RUNS / "ref" / run / "SoilNoBal.OUT")
+        printed = _read_nobal(data_path(data_dir, RUNS) / "ref" / run / "SoilNoBal.OUT")
         for label, got, col in (
             ("Soil Humus N", bal.humus_n_final, 1), ("Soil Litter N", bal.litter_n_final, 1),
             ("N from Organic Applications", bal.applied_n, 0), ("N immobilized", bal.immobilised_n, 0),

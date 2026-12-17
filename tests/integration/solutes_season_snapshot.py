@@ -1,4 +1,4 @@
-"""Snapshot of the whole-season inorganic soil nitrogen days (the the soil-nitrogen season test runs of
+"""Snapshot of the whole-season inorganic soil nitrogen days (the soil-nitrogen season test runs of
 ``test_solutes_season_dssat.py``) on every treatment of the N-on treatment set, and a bit-for-bit
 comparison of two snapshots.
 
@@ -31,6 +31,8 @@ from typing import Any
 
 import numpy as np
 
+from agrijax.port.data_layout import data_path, public_keys
+
 
 def _data_dir(arg: str | None) -> Path:
     if arg:
@@ -57,14 +59,16 @@ def write(data_dir: Path, out: Path) -> int:
         season_inputs,
     )
 
-    keys = list(json.loads((data_dir / N_SETS / "sets.json").read_text())[N_ON_SET])
+    keys = list(public_keys(data_dir, json.loads((data_dir / N_SETS / "sets.json").read_text()))[N_ON_SET])
     arrays: dict[str, np.ndarray] = {}
     for key in keys:
         t = load_tables(data_dir, key)
         if t is None:
             print(f"{key}: tables missing", file=sys.stderr)
             return 1
-        initial = inp_initial(data_dir / INP_RUNS / key / "DSSAT48.INP", t["soil_drivers"]["SW"].shape[-1])
+        initial = inp_initial(
+            data_path(data_dir, INP_RUNS) / key / "DSSAT48.INP", t["soil_drivers"]["SW"].shape[-1]
+        )
         season = season_inputs(t, initial)
         days = run_season(season)
         arrays[f"{key}/dates"] = np.asarray(season.dates)

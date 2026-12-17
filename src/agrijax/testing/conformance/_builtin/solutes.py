@@ -177,7 +177,7 @@ def cases() -> list[ConformanceCase]:
         coefficient_sets=("coefficients",),
         # the profile sums (the day's totals added to the season totals, SOILNI.for:948-971) are
         # reductions XLA compiles separately in the replay and the coupled program: within 4 ulp
-        # (measured on rorqual: CIMMOBN differed in its last bit)
+        # (measured on a CPU node: CIMMOBN differed in its last bit)
         binding_exact=False,
     )  # fmt: skip
     return [

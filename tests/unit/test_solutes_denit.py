@@ -19,6 +19,10 @@ import pytest
 
 from agrijax.processes.solutes.denit import denit_ceres, no_from_denit
 
+pytestmark = pytest.mark.allow_skip(
+    reason="the float64 cases need jax_enable_x64 (skipped in the float32 tier)"
+)
+
 X64 = pytest.mark.skipif(not jax.config.jax_enable_x64, reason="float64 needs x64")
 NL = 7
 

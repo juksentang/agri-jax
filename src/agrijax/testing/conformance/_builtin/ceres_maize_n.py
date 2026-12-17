@@ -1,5 +1,5 @@
 """Conformance cases of CERES-Maize plant nitrogen (``crop/ceres_maize.n_*``, the root variant
-``port_soil_n``) and of the computed P10 producer ``n_supply/ceres_maize_nfacto``.
+``port_soil_n``) and of the computed P10 producer ``crop/ceres_maize.nfacto``.
 
 The inputs are a mid-season state of the crop module of the nitrogen day
 (:mod:`agrijax.processes.crop.ceres_maize.n_model`), bound with its ports and driven by the synthetic
@@ -35,12 +35,12 @@ from agrijax.processes.crop.ceres_maize import ceres_snow_replay, ceres_water_re
 from agrijax.processes.crop.ceres_maize.n_coefficients import DSSAT_N_COEFFICIENTS
 from agrijax.processes.crop.ceres_maize.n_model import CROP_PORTS, NFACTO_PORTS, n_crop_entries, n_crop_state
 from agrijax.processes.crop.ceres_maize.n_state import CeresMaizeNParams
-from agrijax.processes.n_supply.ceres_maize_coefficients import DSSAT_NFACTO_COEFFICIENTS
-from agrijax.processes.n_supply.ceres_maize_nfacto import (
+from agrijax.processes.crop.ceres_maize.nfacto import (
     CeresNfactoParams,
     CeresNfactoState,
     ceres_maize_nfacto,
 )
+from agrijax.processes.crop.ceres_maize.nfacto_coefficients import DSSAT_NFACTO_COEFFICIENTS
 from agrijax.processes.solutes.replay import SoilNReplayForcing, SoilNReplayState, soil_n_replay
 
 from ..case import CALIBRATABLE, ConformanceCase, GradSpec
@@ -304,8 +304,9 @@ def cases() -> list[ConformanceCase]:
     ]
     out.append(
         ConformanceCase(
-            key="n_supply/ceres_maize_nfacto@dssat-4.8.6.0:faithful",
+            key="crop/ceres_maize.nfacto@dssat-4.8.6.0:faithful",
             make=nfacto_maker(),
+            own="n_supply.{slot}",  # the P10 producer fills the n_supply slot of the state
             variants=_VARIANTS,
             n_days=N_DAYS,
             ports=NFACTO_PORTS,

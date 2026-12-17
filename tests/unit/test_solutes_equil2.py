@@ -25,6 +25,10 @@ import pytest
 from agrijax.processes.solutes.equil2 import AMMONIUM, NITRATE, UREA, equil2
 from agrijax.processes.solutes.state import OXLAYER_CARRIED
 
+pytestmark = pytest.mark.allow_skip(
+    reason="the float64 cases need jax_enable_x64 (skipped in the float32 tier)"
+)
+
 X64 = pytest.mark.skipif(not jax.config.jax_enable_x64, reason="float64 needs x64")
 
 #: the 36 saved locals of EQUIL2 (blanket SAVE, EQUIL2.for:22-31), from the reference's index
