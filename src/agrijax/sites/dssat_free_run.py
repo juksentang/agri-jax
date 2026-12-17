@@ -822,12 +822,13 @@ def _pest_check(
     (:func:`agrijax.sites.ceres_n_free_run._pest_refusal`: ``PEST`` applies the damage only with
     ``ISWDIS = Y``, Plant/Generic-Pest/PEST.for:174-178, called from
     Plant/CERES-Maize/MZ_CERES.for:443, 461, 605, 625, 863; without a damage it changes nothing and the
-    treatment is admitted). ``data_root``: the DSSAT data directory holding ``Pest/``."""
+    treatment is admitted; with a T file and no pest file it is refused too). ``data_root``: the DSSAT
+    data directory holding ``Pest/``."""
     from agrijax.sites.ceres_n_free_run import PEST_FILE, _pest_refusal
 
     pst = data_root / PEST_FILE
     yrplt = int(np.asarray(params_crop.yrplt).reshape(-1)[0])
-    why = _pest_refusal(fx, x, trno, yrplt, pst) if pst.is_file() else None
+    why = _pest_refusal(fx, x, trno, yrplt, pst)
     if why:
         raise NativeInputError(key, [why])
 
@@ -1142,8 +1143,8 @@ def table_series(key: str, crop: CropPart, data: Path) -> dict[str, Any]:
     if absent:
         raise ValueError(
             f"{key}: the WATBAL INTEGR table (wb_integr_in) holds no {absent}: the day's SOILPROP at the "
-            "INTEGR exit is read from it (tables made with the WATBAL request of scripts/n/n_requests.json "
-            "hold every SP_ field at every phase)"
+            "INTEGR exit is read from it (a WATBAL dump request that records every SP_ field at every "
+            "phase gives them)"
         )
     at = np.asarray([pos[int(x)] for x in days])
     iat = np.asarray([ipos[int(x)] for x in days])

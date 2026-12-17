@@ -8,9 +8,10 @@ DSSAT's own experiment files; it needs no DSSAT program to run. Two kinds of fil
   FileX, observed A / T files), the Gainesville weather of 1978-1987 and ``SOIL.SOL`` from
   ``DSSAT/dssat-csm-data`` at a fixed commit (:data:`EXAMPLE_FILES`), and the maize genotype files
   (``MZCER048.CUL`` / ``.ECO`` / ``.SPE``) and standard data (``CO2048.WDA``, ``FERCH048.SDA``,
-  ``RESCH048.SDA``) of ``DSSAT/dssat-csm-os`` v4.8.6.0 (:data:`DATA_FILES`, taken from the release's source
-  archive: the files as a checkout of the tag holds them). Every file is checked against its SHA-256. Layout:
-  ``<root>/example_data/{Maize,Soil,Weather}``, ``<root>/Data/{Genotype,StandardData}``.
+  ``RESCH048.SDA``) and the maize pest file (``Pest/MZCER048.PST``) of ``DSSAT/dssat-csm-os`` v4.8.6.0
+  (:data:`DATA_FILES`, taken from the release's source archive: the files as a checkout of the tag holds
+  them). Every file is checked against its SHA-256. Layout: ``<root>/example_data/{Maize,Soil,Weather}``,
+  ``<root>/Data/{Genotype,StandardData,Pest}``.
 * **The reference program** ``dscsm048`` (:func:`install_reference`), only to compare with: the
   prebuilt build of DSSAT-CSM v4.8.6.0 that Agri-JAX is validated against (:data:`REFERENCE_BUNDLE`,
   a GitHub release asset of Agri-JAX: the statically linked binary, DSSAT's ``Data`` directory, its
@@ -124,6 +125,7 @@ DATA_FILES: dict[str, str] = {
     "Data/StandardData/CO2048.WDA": "00f8de515a580fe67b2a28343bd5e8542be9a7bd3b44ffe7b133f8e19713a6b4",
     "Data/StandardData/FERCH048.SDA": "65acca3539b6895c342a13d4e29f3618ce478a15a6147c01a0a1d2c73c05ae3a",
     "Data/StandardData/RESCH048.SDA": "d11a563e3df4c67ec21fa0ac6c2109f4c93dc2a53c6e57a595aa53669b9a1ccf",
+    "Data/Pest/MZCER048.PST": "856ab29c72e48cc2d2064f4a08648fec39b6fec889d482b91dd4b766d7dd17b8",
 }
 #: the prebuilt reference program: ``dscsm048`` of DSSAT-CSM v4.8.6.0 (build486, the binary of the
 #: validation runs, statically linked) with DSSAT's ``Data`` directory, a GitHub release asset of

@@ -904,13 +904,17 @@ def _default_row(c: NInputCoefficients) -> ResidueRow:
 
 def read_residue_table(path: str | Path | None, c: NInputCoefficients = DSSAT_N_INPUT) -> list[ResidueRow]:
     """Host-side: the ``NR`` (50) residue rows ``IPSOIL`` holds after reading ``path`` (``RESCH048.SDA``;
-    ``None``, a missing file or one without the ``@VERSION`` of a 4.8 file: the built-in defaults only).
+    ``None`` or a file without the ``@VERSION`` of a 4.8 file: the built-in defaults only; a ``path``
+    that does not exist raises :class:`FileNotFoundError`, so that a missing file never runs silently
+    on the defaults).
     Data lines (``IGNORE``: ``!``, ``@``, ``*`` and blank lines skipped) are read with
     ``(1X,A5,1X,A2,3F8.0,2(F8.0,2F6.0))``; a line that does not read is skipped. The rows after the
     file's carry the default values, residue type ``RE001`` and no crop."""
     nr = int(c.max_residue_types)
     rows: list[ResidueRow] = []
-    if path is not None and Path(path).is_file():
+    if path is not None and not Path(path).is_file():
+        raise FileNotFoundError(f"residue chemistry file {path} not found")
+    if path is not None:
         lines = read_lines(path)
         ver = next((i for i, ln in enumerate(lines) if ln.startswith("@VERSION")), None)
         if ver is not None:

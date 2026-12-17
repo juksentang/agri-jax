@@ -26,7 +26,10 @@ def _layout(root: str) -> dict[str, str]:
     p = Path(root) / LAYOUT_FILE
     if not p.is_file():
         return {}
-    table = json.loads(p.read_text())
+    try:
+        table = json.loads(p.read_text())
+    except json.JSONDecodeError as e:
+        raise ValueError(f"{p}: not valid JSON ({e})") from e
     if not isinstance(table, dict) or not all(isinstance(v, str) for v in table.values()):
         raise ValueError(f"{p}: expected a JSON object of names")
     return {str(k): v for k, v in table.items()}

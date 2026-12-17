@@ -9,27 +9,24 @@ For treatment ``trno`` of a maize FileX, :func:`ceres_n_free_run_inputs` gives :
   of the reference run ``out`` (``dscsm048`` with ``NITRO = Y`` at the published cultivar,
   :func:`~agrijax.sites.dssat_free_run.run_reference` with ``nitrogen=True``): the real days are that
   run's days, with no weather after them (:attr:`CeresNFreeRun.n_ext` = 0);
-* **the soil properties** (``soilprop``): ``"replay"`` (the form :func:`agrijax.calib.calibrate`
-  uses) is the labelled nitrogen-on ``SOILPROP`` replay: the soil series of the nitrogen-on water
-  tables (``<data>/n/n_on``, the free-run builder's layout), ``BD`` of the soil-driver table and
-  ``KG2PPM`` of the ``SOILPROP`` table (``<data>/n/dumps/tables/ceres_n486/<key>_soil_drivers.npz``,
-  ``<key>_soil_props_on.npz``) on each day, and the SEASINIT soil from the ``SOILPROP`` table's row of the
-  first day. They stand for the organic-matter block of ``SOILDYN`` (``Soil/SoilUtilities/SOILDYN.for:
-  1193-1416``), which is not ported: with nitrogen on ``SOILDYN`` moves ``BD``, ``DUL``, ``SAT`` and
-  ``KG2PPM = 10 / (BD DLAYR)`` (``:997``) with the organic matter, so the replay is the published
-  cultivar's run's. The native days must be the tables' days (else :class:`ValueError`).
-  ``"static"`` is the labelled measurement form: the soil file's static soil (``BD``, ``DLAYR``,
-  ``LL``, ``DUL``, ``SAT`` every day, ``KG2PPM`` of that soil), public files only, no table read;
-  ``out=None`` is allowed there (the season is then the native free run's own, without DSSAT), and
-  ``extend_days`` adds the real days after the season (:attr:`CeresNFreeRun.n_ext`: the water side's
-  weather extension, :func:`~agrijax.sites.dssat_free_run.free_run_inputs` with ``extend_days``, and
-  the nitrogen records, the hourly weather and the static soil on the same days). ``"computed"``:
-  ``SOILDYN`` itself (:func:`~agrijax.models.day_dssat486_n.day_dssat486_n` with
-  ``soilprop="computed"``): the daily ``SOILPROP`` formed in the day from the computed soil organic
-  matter on the baseline of the soil file (the season's first record, ``COARSE`` of the soil's texture,
-  ``MEINF`` of the FileX; :meth:`CeresNFreeRun.soil_dyn_params`), public files only, no table read and
-  ``out=None`` allowed as with the static soil; the static series of the forcing is built but not
-  read;
+* **the soil properties** (``soilprop``): ``"computed"`` (the form :func:`agrijax.calib.calibrate`
+  and the facade use by default) is ``SOILDYN`` itself (:func:`~agrijax.models.day_dssat486_n.
+  day_dssat486_n` with ``soilprop="computed"``): the daily ``SOILPROP`` formed in the day from the
+  computed soil organic matter on the baseline of the soil file (the season's first record, ``COARSE``
+  of the soil's texture, ``MEINF`` of the FileX; :meth:`CeresNFreeRun.soil_dyn_params`), as
+  ``Soil/SoilUtilities/SOILDYN.for:1193-1416`` moves ``BD``, ``DUL``, ``SAT`` and
+  ``KG2PPM = 10 / (BD DLAYR)`` (``:997``) with the organic matter; public files only, no table read,
+  ``out=None`` allowed (the season is then the native free run's own, without DSSAT); the static series
+  of the forcing is built but not read. ``"static"`` is a labelled deviation: the soil file's static
+  soil (``BD``, ``DLAYR``, ``LL``, ``DUL``, ``SAT`` every day, ``KG2PPM`` of that soil), public files
+  only. ``"replay"`` is the maintainers' cross-check of the instrumented reference: the soil series of
+  the nitrogen-on water tables (``<data>/n/n_on``), ``BD`` of the soil-driver table and ``KG2PPM`` of
+  the ``SOILPROP`` table (``<data>/n/dumps/tables/ceres_n486/<key>_soil_drivers.npz``,
+  ``<key>_soil_props_on.npz``) on each day and the SEASINIT soil from the ``SOILPROP`` table's row of
+  the first day; the native days must be the tables' days (else :class:`ValueError`). ``extend_days``
+  adds the real days after the season (:attr:`CeresNFreeRun.n_ext`: the water side's weather extension,
+  :func:`~agrijax.sites.dssat_free_run.free_run_inputs` with ``extend_days``, and the nitrogen records
+  and the hourly weather on the same days), with the computed or the static soil, not the replay;
 * **the nitrogen side**: the season's soil-nitrogen and organic-matter records of the FileX, the soil
   file and the fertiliser and residue tables (:func:`agrijax.sites.soil_n_inputs.soil_n_inputs`,
   :func:`agrijax.sites.soil_om_inputs.soil_om_inputs`: ``Fert_Place``, ``OM_Place``,
@@ -48,16 +45,13 @@ series on its last real day (the water side's padding, the replayed ``SOILPROP``
 is the unpadded build.
 
 **The soil series on the extension days.** The extension days are real days for the nitrogen side (its
-records, the weather and the hourly weather are those days' own), not padding. The extension exists only
-with the static soil (the replay tables end with the season, so ``extend_days`` with the replay is
-refused), and on it the slot's daily soil series (:attr:`CeresNFreeRun.soil_series`: ``BD``, ``KG2PPM``,
-``OC`` beside the water side's static rows of ``soil_dyn``) and ``n_soil``'s ``BD`` and ``KG2PPM`` hold the
-soil file's static soil, built on the same days as every season day: the static form's statement for
-each real day, not the last day held. Limit: DSSAT's ``SOILDYN`` moves these values with the soil organic
-matter (and with tillage or settling), which is not computed here; the static form's measured deviation
-applies to the extension days as to the season. With ``soilprop="computed"`` the day forms the soil
-properties itself on every day (the series is built but not read). After the extension, padding holds
-the last real day.
+records, the weather and the hourly weather are those days' own), not padding. The extension exists
+with the computed and the static soil (the replay tables end with the season, so ``extend_days`` with
+the replay is refused). With ``soilprop="computed"`` the day forms the soil properties itself on every
+real day, the extension included (the static series is built but not read); with ``"static"`` the
+slot's daily soil series (:attr:`CeresNFreeRun.soil_series`: ``BD``, ``KG2PPM``, ``OC`` beside the
+water side's static rows of ``soil_dyn``) and ``n_soil``'s ``BD`` and ``KG2PPM`` hold the soil file's
+static soil on those days too. After the extension, padding holds the last real day.
 
 Source: DSSAT-CSM v4.8.6.0 Soil/SOIL.for:127-167, Soil/SoilUtilities/SOILDYN.for:627-711, 997, 1193-1416,
 Weather/weathr.for:147-303 (SEASINIT, the wind and dew-point defaults :283, :287), SPAM/STEMP.for:139-200,
@@ -176,7 +170,8 @@ def _pest_refusal(filex: Path, x: Any, trno: int, yrplt: int, pest_file: Path) -
     ``PEST`` reads the pest damage of the T file only with ``ISWDIS = Y``
     (Plant/Generic-Pest/PEST.for:174-178): a column whose header is a pest identifier of the crop's pest
     file with a value >= 0 on a day after planting is a damage the day does not port (``IPPROG`` skips a
-    row on or before planting, Plant/Generic-Pest/IPPROG.for:181-182)."""
+    row on or before planting, Plant/Generic-Pest/IPPROG.for:181-182). With ``ISWDIS = Y``, a T file and
+    no ``pest_file`` the treatment is refused: whether it holds a damage cannot be told."""
     from agrijax.io.dssat.observed import find_observed_files, read_filet
 
     if filex_option(x, trno, "OPTIONS", "DISES", "N") != "Y":
@@ -184,6 +179,11 @@ def _pest_refusal(filex: Path, x: Any, trno: int, yrplt: int, pest_file: Path) -
     _, filet = find_observed_files(filex)
     if filet is None or not filet.is_file():
         return None
+    if not pest_file.is_file():  # the damage cannot be checked: refuse, never run as if there were none
+        return (
+            f"ISWDIS = Y with observations in {filet.name}, but the pest file {pest_file} that names the "
+            "pest damage variables is missing (dscsm048 stops without it too)"
+        )
     ids = set(_pest_ids(pest_file))
     t = read_filet(filet).table
     keep = (t["TRNO"].to_numpy() == trno) & t["variable"].isin(sorted(ids)).to_numpy()
@@ -544,7 +544,8 @@ def _water_side(
     extend_days: int = 0,
 ) -> FreeRunInputs:
     """The water side of the run (module docstring): native, with the nitrogen-on ``SOILPROP`` replay of
-    the soil forcing for ``"replay"``, with ``extend_days`` real days after the season (static soil)."""
+    the soil forcing for ``"replay"``, with ``extend_days`` real days after the season (static or
+    computed soil)."""
     from agrijax.sites.dssat_free_run import free_run_inputs
 
     key = treatment_key(fx.stem, trno)
@@ -582,14 +583,15 @@ def ceres_n_free_run_inputs(
     (:func:`~agrijax.sites.dssat_free_run.run_reference` with ``nitrogen=True``); ``data``: the data
     directory with the nitrogen-on tables (``"replay"``; not read for ``"static"``); ``engine``: the
     DSSAT root (``example_data``, the genotype and standard data, the pest file); ``soilprop``:
-    ``"replay"`` (the labelled nitrogen-on ``SOILPROP`` replay), ``"static"`` (the soil file's
-    static soil, a measurement; ``out=None`` allowed) or ``"computed"`` (``SOILDYN`` in the day, public
-    files only; ``out=None`` allowed); ``extend_days``: real days after the season
+    ``"computed"`` (``SOILDYN`` in the day, public files only; ``out=None`` allowed), ``"static"`` (the
+    soil file's static soil, a labelled deviation; ``out=None`` allowed) or ``"replay"`` (the
+    maintainers' nitrogen-on ``SOILPROP`` replay); ``extend_days``: real days after the season
     (static or computed soil only; :attr:`CeresNFreeRun.n_ext`, fewer when the weather file ends
     earlier). Raises
     :class:`FileNotFoundError` naming the missing nitrogen-on files (:func:`missing_n_tables`),
     :class:`ValueError` when the native days are not the tables' days, :class:`NotImplementedError`
-    for a treatment the nitrogen day does not run (observed pest damage, ``METMP`` other than ``D``,
+    for a treatment the nitrogen day does not run (observed pest damage, or ``ISWDIS = Y`` with a T
+    file and no pest file to check it; ``METMP`` other than ``D``,
     an unported nitrogen input)."""
     from agrijax.io.dssat import read_filex
     from agrijax.models.day_dssat486_soil_n_adapters import NSoilForcing, NSoilSeasinit
@@ -622,7 +624,7 @@ def ceres_n_free_run_inputs(
     pst = std / PEST_FILE
     xf = read_filex(fx)
     yrplt = int(np.asarray(x.params_crop.yrplt).reshape(-1)[0])
-    why = _pest_refusal(fx, xf, trno, yrplt, pst) if pst.is_file() else None
+    why = _pest_refusal(fx, xf, trno, yrplt, pst)
     if why:
         raise NotImplementedError(f"{key}: {why}")
     rec = native_soil_n_records(

@@ -293,6 +293,7 @@ def test_pinned_data_files():
         "Data/StandardData/CO2048.WDA",
         "Data/StandardData/FERCH048.SDA",  # the fertiliser materials of the nitrogen-on run
         "Data/StandardData/RESCH048.SDA",
+        "Data/Pest/MZCER048.PST",  # the pest identifiers of the pest-damage refusal (ISWDIS = Y)
     }
     assert all(len(h) == 64 for h in ex.DATA_FILES.values())
 
