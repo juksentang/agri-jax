@@ -36,6 +36,10 @@ from agrijax.forcing.dssat_weather import DSSAT486_WEATHER as W
 from agrijax.forcing.dssat_weather import daylength486, hourly_mean_temperature
 from agrijax.iface.surface import DssatHourlyWeather
 
+pytestmark = pytest.mark.allow_skip(
+    reason="the float64 cases need jax_enable_x64 (skipped in the float32 tier)"
+)
+
 F32 = np.float32
 F32_REL = 2e-6
 HOURLY = (

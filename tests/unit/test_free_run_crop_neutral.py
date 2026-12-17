@@ -96,7 +96,6 @@ def _series(n: int) -> dict[str, np.ndarray]:
         "srad": 20.0 - r,
         "tmax_w": 25.0 + r,
         "tmin_w": 12.0 + r,
-        "dlayr_end": np.broadcast_to(_site().dlayr, (n, NL)).copy(),
     }
 
 
@@ -162,13 +161,20 @@ def test_maize_params_state_and_forcing_are_the_old_ones():
     old_p = day_params(x.site, x.params_crop, ksevap=KEP, ktrans=KEP, soil_values=SOIL_VALUES, c4=True)
     _same(p, old_p)
     # the old FreeRunInputs.state: the soil parts and CERES-Maize's morning state
-    from agrijax.models.day_dssat486 import dssat_soil_values
+    from agrijax.models.day_dssat486 import dssat_soil_values, site_soil_record
     from agrijax.processes.soil_water.bucket import BucketState
     from agrijax.processes.soil_water.bucket_evap import SoilEvapState
     from agrijax.processes.water_supply import RootwuState
 
     sw0 = jnp.asarray(dssat_soil_values(x.sw0, SOIL_VALUES))
-    b = BucketState.initial(sw0, snow=0.0, mulch_wat=0.0, mulch_evap_prev=0.0, dtype=jnp.float64)
+    b = BucketState.initial(
+        sw0,
+        soil_prop=site_soil_record(x.site, SOIL_VALUES),
+        snow=0.0,
+        mulch_wat=0.0,
+        mulch_evap_prev=0.0,
+        dtype=jnp.float64,
+    )
     soil = p["soil"].soil
     se = SoilEvapState.initial(sw0, soil.dlayr, soil.ds, soil.dul, soil.ll, p["evap"].u)
     old_s = initial_state(
@@ -183,7 +189,7 @@ def test_maize_params_state_and_forcing_are_the_old_ones():
     _same(x.state(p), old_s)
     # the forcing: the crop entry is the padded crop forcing with the day's own water terms
     f = x.forcing(N_DAYS + 3)
-    assert list(f) == ["crop", "soil", "spam"]
+    assert list(f) == ["crop", "soil", "spam", "soil_dyn"]
     fc = jax.tree.map(lambda a: jnp.asarray(fr._pad(np.asarray(a), N_DAYS + 3)), x.forcing_crop)
     fc = fc.replace(
         sw=jnp.full_like(fc.sw, jnp.nan),
@@ -251,7 +257,7 @@ def test_free_run_inputs_route_every_crop_call_to_the_crop_part():
     s = x.state(p)
     assert set(s["soil"]) == {"bucket", "soil_evap", "rootwu", "salb", "storage0"}
     f = x.forcing(N_DAYS + 2)
-    assert set(f) == {"stub_crop", "soil", "spam"} and f["stub_crop"].yrdoy.shape == (N_DAYS + 2,)
+    assert set(f) == {"stub_crop", "soil", "spam", "soil_dyn"} and f["stub_crop"].yrdoy.shape == (N_DAYS + 2,)
     assert x.published() == {"A": 1.0}
     assert calls == ["day_params", "initial_state", "forcing", "published"]
 
@@ -297,7 +303,8 @@ def _tables(root: Path, key: str, dates: np.ndarray) -> None:
         SNOW=sca(0.0),
         **soil,
     )
-    _save(d / "wb_integr_in.npz", dates, SP_DLAYR=lay(st.dlayr))
+    # WATBAL INTEGR's SOILPROP, every field (the day's record at the INTEGR exit is read from it)
+    _save(d / "wb_integr_in.npz", dates, **soil, SP_CN=sca(st.cn), SP_SWCON=sca(st.swcon))
     _save(d / "mulch_rate_in.npz", dates, MULCHWAT=sca(0.0), MULCHEVAP=sca(0.0))
     _save(d / "wb_seasinit_in.npz", dates[:1], **{k: v[:1] for k, v in soil.items()}, SP_CN=sca(st.cn)[:1],
           SP_SWCON=sca(st.swcon)[:1])  # fmt: skip
@@ -410,58 +417,61 @@ assert table_series("SYNTH_t01", part, root)["nl"] == {NL}
 
 # ------------------------------------------------------------------------------ data: the fingerprints
 #: fingerprints of the DSSAT-free maize inputs measured on the code before the crop part;
-#: default tier the first two runs, the slow tier all
+#: default tier the first two runs, the slow tier all. Re-measured when the soil record moved into the
+#: state and the soil-dynamics series into the forcing (the end-of-day thickness series left the
+#: forcing) and the site took the soil file's BD and OC: with those leaves left out, the trees and
+#: simulations hash as before, run by run
 FINGERPRINTS: dict[str, dict[str, str]] = {
     "IUAF9901_t01": {
         "params": "fa997c02d3ab4469",
-        "state": "f95218d0bf2be3c3",
-        "forcing": "85a06b99c1188dee",
-        "series": "faa55af9b02d779d",
-        "extension": "57c189b02d30efb1",
-        "site": "b308c2d7d1006418",
+        "state": "1f5243cdfa35009f",
+        "forcing": "d5d5ab857727ba32",
+        "series": "eec23e0f254589f6",
+        "extension": "18e0af6529e80b71",
+        "site": "53b5fc6924d4f044",
         "crop": "367b73e3b477bf06",
-        "simulate": "af4fe066fd3e14ce",
-        "simulate_cul": "d26f20779ac11e9a",
+        "simulate": "75f396c20b590e69",
+        "simulate_cul": "1aed3321bd30b055",
     },
     "SIAZ9501_t01": {
         "params": "d4872b3d721f36e3",
-        "state": "12a21487fc6c3aa9",
-        "forcing": "66048e2b19c39e1e",
-        "series": "97d31b6575c74210",
-        "extension": "7ddcac8ee023f8a9",
-        "site": "20ac3f5b6e4d93b5",
+        "state": "227372b7820cd797",
+        "forcing": "fd12c151049e7857",
+        "series": "445db506e31e750b",
+        "extension": "c1fcca343640c8f7",
+        "site": "8c5b1bce9bd2f029",
         "crop": "5c7218813dea1f96",
-        "simulate": "8a2f5ef1d8861df7",
-        "simulate_cul": "8d0887a41406f7c5",
+        "simulate": "2fdb06138aebb631",
+        "simulate_cul": "52908e96a5746c6f",
     },
     "UFGA8201_t03": {
         "params": "8f7d89bd42644660",
-        "state": "ec160bf18a6076d5",
-        "forcing": "2d1dc240235c2e15",
-        "series": "9ea7b2ff6bd57dd8",
-        "extension": "3caef6d97e961917",
-        "site": "8ef90bfa3c7a0a18",
+        "state": "57d5a328131fde56",
+        "forcing": "875c1ab0ed7afc39",
+        "series": "eaabe296df4843a2",
+        "extension": "8d05c23b28d3ef24",
+        "site": "3ac07f0fc2f0abf8",
         "crop": "362706f7f9866c0e",
-        "simulate": "12b70ea1fc5b6cbf",
-        "simulate_cul": "d41473cb1edf99ac",
+        "simulate": "234d6be32260088c",
+        "simulate_cul": "5602140de233cb57",
     },
     "IBWA8301_t01": {
         "params": "146579e1dd0cee83",
-        "state": "ca9c699894da1ac8",
-        "forcing": "2d2c3f057d89aa64",
-        "series": "146a3b20e6dbb0a7",
-        "extension": "db59950b79e83c0a",
-        "site": "b8161538195eca64",
+        "state": "6766110408682cac",
+        "forcing": "a16221bfc92c2af5",
+        "series": "36a401f5cfdf9b7e",
+        "extension": "5afe17ea29706637",
+        "site": "702a0ed0ce72eefb",
         "crop": "abe76de74ecd4230",
-        "simulate": "68d7ae23d3fb2f6b",
-        "simulate_cul": "a0a1790bf56f0e64",
+        "simulate": "7b77fccd6f7cc9a9",
+        "simulate_cul": "ffc527f09ff0aad0",
     },
 }
 #: the simulation fingerprints under ``AGRI_JAX_CHECK=1`` where they differ from the ones above (the
 #: runtime write check changes the compiled program, and with it the last bits of a SALUS season),
 #: measured on the code before the crop part with the check on; the other runs keep their fingerprints
 CHECKED_SIMULATIONS: dict[str, dict[str, str]] = {
-    "SIAZ9501_t01": {"simulate": "d44a3f77210785a8", "simulate_cul": "2b55991ba972db06"},
+    "SIAZ9501_t01": {"simulate": "041bda8151858cc6", "simulate_cul": "8d260911772d8f74"},
 }
 #: the scalar fields and summaries of the same runs
 SCALARS = {

@@ -2,7 +2,8 @@
 
 * **Inputs.** The free-run inputs built by :mod:`agrijax.sites.dssat_free_run` (the public builder
   ``calibrate`` uses) equal the free-run acceptance harness's (``day_dssat486_free_harness``,
-  configuration ``free``) leaf for leaf on UFGA8201 treatment 4.
+  configuration ``free``) leaf for leaf on UFGA8201 treatment 4, but for BD and OC of the soil record,
+  which only the builder reads (compared with the soil file).
 * **Calibration.** UFGA8201 (cultivar IB0035), calibrated on treatment 4, treatment 6 held out
   (treatment 2 is refused: DSSAT's yield changes by 14 % with nitrogen on), joint CMA-ES (the default), the new row written to a ``.CUL`` copy and run in DSSAT:
   the objective at the written coefficients is below the published cultivar's; ``dscsm048`` with the
@@ -28,8 +29,10 @@ import pytest
 
 from agrijax.calib import calibrate
 from agrijax.calib.workflow import DSSAT_YIELD_RTOL, ObservationError, ScopeError
+from agrijax.io.dssat.native_soil import find_soil_profile, native_soil
 from agrijax.port.run_fortran import DSSAT_ENGINE, dscsm_paths
 from agrijax.sites.dssat_free_run import free_run_inputs, missing_tables, run_reference
+from agrijax.sites.dssat_soil_props import soil_bd_oc
 
 pytestmark = pytest.mark.slow
 
@@ -77,8 +80,21 @@ def test_free_run_inputs_equal_the_harness(engine_and_tables: Path, tmp_path: Pa
     p_ref = h.params_of(ref, soil_values, real4_sw)
     p_ours = ours.params()
     assert _leaves_equal(p_ours, p_ref) == []
-    assert _leaves_equal(ours.forcing(n), h.forcing_of(ref, n, soil_values, soildyn)) == []
-    assert _leaves_equal(ours.state(p_ours), h.state_of(ref, p_ref, soil_values)) == []
+    # the forcing and the morning state, but for BD and OC of the soil record: the builder reads them from
+    # the soil file, the harness has no table of them (0); no process of this day reads either
+    f_ours, s_ours = ours.forcing(n), ours.state(p_ours)
+    only = ["['soil_dyn'].bd", "['soil_dyn'].oc"]
+    assert _leaves_equal(f_ours, h.forcing_of(ref, n, soil_values, soildyn)) == only
+    port = [f"['iface']['soil_prop'].{k}" for k in ("bd", "oc", "kg2ppm", "poros")]  # the last two: from BD
+    slot = ["['soil_dyn'].bd", "['soil_dyn'].bd_som"]
+    assert sorted(_leaves_equal(s_ours, h.state_of(ref, p_ref, soil_values))) == sorted(port + slot)
+    prof = find_soil_profile("IBMZ910014", [DSSAT_ENGINE / "example_data" / "Soil"])
+    for name, want in zip(("bd", "oc"), soil_bd_oc(prof, native_soil(prof)), strict=True):
+        want = h.dssat_soil_values(want, soil_values)  # the run's soil-value convention
+        days = np.asarray(getattr(f_ours["soil_dyn"], name))
+        np.testing.assert_array_equal(days, np.broadcast_to(want, days.shape))
+        first = np.asarray(getattr(s_ours["iface"]["soil_prop"], name))
+        np.testing.assert_array_equal(first.reshape(-1), want)
 
 
 def test_calibrate_ufga8201_round_trip_through_dssat(engine_and_tables: Path, tmp_path: Path) -> None:

@@ -29,10 +29,19 @@ evaporation (``MESEV = 'S'``) SPAM removes the evaporation layer by layer (``ESR
 (cm d-1, positive removes), whose layer sum is ``ES``.
 
 **Soil properties.** DSSAT's ``SOILDYN`` changes ``DLAYR``, ``DS``, ``LL`` and ``DUL`` daily when
-the soil organic matter changes (``SOILDYN.for`` lines 1057-1152) and the tillage properties on a
-tillage day; ``WATBAL`` reads ``SOILPROP`` at RATE and ``DLAYR`` again at INTEGR. The static soil
-of :class:`BucketParams` is used unless the forcing carries the day's properties
-(:attr:`BucketForcing.soil`, :attr:`BucketForcing.dlayr_end`: a replay of ``SOILDYN``).
+the soil organic matter changes (``SOILDYN.for`` lines 1057-1152) and writes ``SOILPROP`` once a
+day, at its INTEGR (:1399-1411), before ``WATBAL`` INTEGR; ``WATBAL`` copies the record at every
+call (``WATBAL.for:139-148``). Both processes read the day's soil from the record PS1
+(:class:`~agrijax.iface.soil_prop.SoilProperties`, the port :attr:`BucketState.soil_prop`, bound at
+``iface.soil_prop`` in a DSSAT day): RATE sees the record of the day before (``SOILDYN`` INTEGR has
+not run yet), INTEGR the record of the day. RATE keeps the thickness it computed the rates on
+(:attr:`BucketState.dlayr_yest`, the reference's ``DLAYR_YEST``: set at SEASINIT, ``WATBAL.for:270``,
+and carried at the end of INTEGR, :531-533), which INTEGR uses with the day's thickness (:474,
+:486-492). The reference keeps yesterday's thickness at the end of its INTEGR; the port writes it at
+RATE from the record RATE reads. The two are the same value: ``SOILPROP`` is written once a day, by
+``SOILDYN`` INTEGR before ``WATBAL`` INTEGR, so the record RATE reads is the one ``WATBAL`` INTEGR
+carried the day before (and the SEASINIT record on the first day). The static soil of
+:class:`BucketParams` is the baseline the record is built from; the processes do not read it.
 
 **Conservation.** The bucket books every water movement it makes: rain, irrigation and the water of
 newly added residue in; runoff, drainage below the profile, soil evaporation, root uptake and mulch
@@ -55,7 +64,7 @@ DSSAT Foundation, University of Florida, International Fertilizer Development Ce
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import equinox as eqx
 import jax.numpy as jnp
@@ -68,6 +77,7 @@ from agrijax.core.process import STE_CONVENTION, GradientConvention, process
 from agrijax.core.state import Forcing, Params, State, field, get_path
 from agrijax.core.units import CM_PER_MM, MM_PER_CM
 from agrijax.iface.soil import SinkInputs
+from agrijax.iface.soil_prop import SoilProperties
 from agrijax.iface.surface import EvaporationRecord, PETFluxes
 
 from ..coefficients import setting_field
@@ -115,7 +125,9 @@ def _scalar(unit: str, description: str, fortran_name: str = "", dims: tuple[str
 # --------------------------------------------------------------------------- records
 class BucketSoil(Params):
     """The soil properties ``WATBAL`` reads from ``SOILPROP`` (DSSAT layers; padded layers have
-    ``dlayr = 0`` and come after the ``NLAYR`` real ones)."""
+    ``dlayr = 0`` and come after the ``NLAYR`` real ones): the static soil of the run, the baseline
+    the day's record PS1 is built from (:attr:`BucketParams.soil`), and the forcing row
+    :attr:`BucketForcing.soil`."""
 
     dlayr: Array = _layers("cm", "layer thickness", "DLAYR")
     ds: Array = _layers("cm", "depth of the layer bottom", "DS")
@@ -182,8 +194,12 @@ class BucketForcing(Forcing):
 
     ``rain`` and ``tmax`` are the weather (``WEATHER%RAIN``, ``%TMAX``), ``irrigation`` the day's
     irrigation depth (``IRRAMT`` of ``MGMTOPS``). ``mulch`` is the residue record (``None``: no
-    residue). ``soil`` and ``dlayr_end`` optionally replay ``SOILDYN``'s daily ``SOILPROP`` at RATE
-    and its ``DLAYR`` at INTEGR (``None``: :attr:`BucketParams.soil` every day).
+    residue). The bucket reads its soil from the record PS1 (:attr:`BucketState.soil_prop`), not
+    from the forcing. ``soil`` is the RATE-phase replay row of ``SOILDYN``'s daily ``SOILPROP``
+    (``SOILPROP`` as the RATE calls of the day see it) for the readers of the DSSAT day that do not
+    read PS1 yet (the soil evaporation, the albedo, ``XTRACT``, ``ROOTWU``, the nitrogen day's soil
+    temperature and soil modules); it holds the same numbers as PS1 of the day before and goes when
+    the last of them reads PS1 (``None``: those readers take the static soil of their parameters).
     """
 
     rain: Array = _scalar("mm d-1", "precipitation", "RAIN", ("T",))
@@ -191,14 +207,6 @@ class BucketForcing(Forcing):
     irrigation: Array = _scalar("mm d-1", "irrigation", "IRRAMT", ("T",))
     mulch: MulchForcing | None = None
     soil: BucketSoil | None = None
-    dlayr_end: Array | None = field(
-        unit="cm",
-        description="layer thickness at INTEGR (SOILDYN replay)",
-        fortran_name="DLAYR",
-        dims=_TL,
-        grid=_GRID,
-        default=None,
-    )
 
 
 class BucketFluxes(State):
@@ -241,8 +249,9 @@ class BucketState(State):
     ``sw`` is the water content of the DSSAT layers; ``theta`` its copy on the core grid (P7, the
     DSSAT layers when :attr:`BucketParams.core` is ``None``). ``sink_in`` (P4, on the core grid) and
     ``evap_layers`` (DSSAT layers) are inputs written by other modules before the integration; ``pet``
-    is the P5 port. ``mulch_wat`` is ``MULCHWATER``'s saved mulch water and ``mulch_evap_prev`` the
-    mulch evaporation ``MULCHWATER`` RATE sees (the previous SPAM call's).
+    is the P5 port and ``soil_prop`` the soil properties of the day (PS1). ``mulch_wat`` is
+    ``MULCHWATER``'s saved mulch water and ``mulch_evap_prev`` the mulch evaporation ``MULCHWATER``
+    RATE sees (the previous SPAM call's); ``dlayr_yest`` the layer thickness of the day's RATE call.
     """
 
     sw: Array = _layers("cm3 cm-3", "volumetric water content", "SW")
@@ -255,9 +264,16 @@ class BucketState(State):
     evap_layers: Array = _layers(
         "cm d-1", "per-layer soil evaporation of the SALUS method (MESEV = 'S')", "SWDELTU"
     )
+    dlayr_yest: Array = _layers(
+        "cm", "layer thickness the day's rates were computed on (RATE's SOILPROP)", "DLAYR_YEST"
+    )
     pet: PETFluxes | EvaporationRecord = port(
         description="evaporation record: the actual soil and residue evaporation read (the RZWQM2-order "
         "day binds P5, the DSSAT day the actual-evaporation record PD1 iface.evaporation)"
+    )
+    soil_prop: SoilProperties = port(
+        description="the soil properties of the day (PS1 iface.soil_prop): RATE reads the record of the day "
+        "before, INTEGR the record of the day"
     )
 
     @classmethod
@@ -265,18 +281,23 @@ class BucketState(State):
         cls,
         sw: Any,
         *,
+        soil_prop: SoilProperties | None = None,
         n_core: int | None = None,
         snow: Any = 0.0,
         mulch_wat: Any = 0.0,
         mulch_evap_prev: Any = 0.0,
         dtype: Any = None,
     ) -> BucketState:
-        """``SEASINIT``: the initial water content ``sw`` (``IPWBAL``), no fluxes, the P5 port empty.
-        ``n_core``: the core-grid size (default: the layer count)."""
+        """``SEASINIT``: the initial water content ``sw`` (``IPWBAL``), no fluxes, the P5 port empty,
+        the PS1 port ``soil_prop`` (the season's first record; ``None``: the port's form in a day's
+        global state, where the record lives at ``iface.soil_prop``) and ``dlayr_yest`` its thickness
+        (0 without a record; RATE writes it before INTEGR reads it). ``n_core``: the core-grid size
+        (default: the layer count)."""
         dt = dtype if dtype is not None else jnp.result_type(float)
         sw = jnp.asarray(sw, dt)
         n = int(sw.shape[-1])
         theta = sw if n_core is None else jnp.zeros((int(n_core),), dt)
+        dy = jnp.zeros((n,), dt) if soil_prop is None else jnp.asarray(soil_prop.dlayr, dt)
         return cls(
             sw=sw,
             theta=theta,
@@ -286,26 +307,12 @@ class BucketState(State):
             flux=BucketFluxes.zeros(n, dt),
             sink_in=SinkInputs.zeros(int(theta.shape[-1]), dt),
             evap_layers=jnp.zeros((n,), dt),
+            dlayr_yest=dy,
+            soil_prop=cast(SoilProperties, soil_prop),  # None: the port's form in a global state
         )
 
 
 # --------------------------------------------------------------------------- helpers
-def _rate_soil(params: BucketParams, forcing_t: BucketForcing) -> BucketSoil:
-    """The day's ``SOILPROP`` at RATE: the replayed one when the forcing has it, else the static soil.
-
-    Source: DSSAT-CSM v4.8.6.0 Soil/SoilWater/WATBAL.for:139-148 (SOILPROP read at every call).
-    """
-    return params.soil if forcing_t.soil is None else forcing_t.soil
-
-
-def _end_dlayr(params: BucketParams, forcing_t: BucketForcing, soil: BucketSoil) -> Array:
-    """``DLAYR`` at INTEGR: the replayed one, else the RATE thickness (no change in the day).
-
-    Source: DSSAT-CSM v4.8.6.0 Soil/SoilWater/WATBAL.for:140, 500 (SOILPROP DLAYR at INTEGR).
-    """
-    return soil.dlayr if forcing_t.dlayr_end is None else forcing_t.dlayr_end
-
-
 def _to_layers(x: Array, params: BucketParams) -> Array:
     """An extensive per-cell amount on the core grid [cm] onto the DSSAT layers.
 
@@ -328,8 +335,8 @@ def _to_core(sw: Array, params: BucketParams) -> Array:
 
 # --------------------------------------------------------------------------- RATE
 @process(
-    reads=("sw", "snow", "mulch_wat", "mulch_evap_prev"),
-    writes=("flux", "snow"),
+    reads=("sw", "snow", "mulch_wat", "mulch_evap_prev", "soil_prop"),
+    writes=("flux", "snow", "dlayr_yest"),
     source="DSSAT-CSM v4.8.6.0 Soil/SoilWater/WATBAL.for RATE (BSD-3)",
     fortran_name="WATBAL",
     key="soil_water/tipping_bucket.rate@dssat-4.8.6.0:faithful",
@@ -342,19 +349,24 @@ def _to_core(sw: Array, params: BucketParams) -> Array:
         ("SCS curve-number runoff", "Soil/SoilWater/RNOFF.for"),
         ("infiltration and saturated drainage", "Soil/SoilWater/INFIL.for, SATFLO.for; WATBAL.for:371-402"),
         ("unsaturated upward flow", "Soil/SoilWater/WBSUBS.for UP_FLOW; WATBAL.for:413-425"),
+        (
+            "the day's SOILPROP and the thickness of the rates",
+            "Soil/SoilWater/WATBAL.for:139-148, 270 (SEASINIT), 531-533 (the INTEGR carry)",
+        ),
     ),
     deviates=(_REAL,),
 )
 def bucket_rate(state: BucketState, params: BucketParams, forcing_t: BucketForcing) -> BucketState:
     """``WATBAL`` RATE of a non-flooded upland field: snow, mulch interception, runoff,
     infiltration (``PINF > 1e-4`` cm) or saturated flow, and the unsaturated flow (not with the
-    SALUS evaporation). Reads the forcing's ``rain``, ``tmax``, ``irrigation``, ``mulch`` and, when
-    given, ``soil``; writes the flux record and the snow pack.
+    SALUS evaporation) on the soil properties of PS1 (``soil_prop``: the record of the day before).
+    Reads the forcing's ``rain``, ``tmax``, ``irrigation`` and ``mulch``; writes the flux record, the
+    snow pack and the thickness of the day's rates ``dlayr_yest`` (``DLAYR_YEST``).
 
-    Source: DSSAT-CSM v4.8.6.0 Soil/SoilWater/WATBAL.for:276-459 (BSD-3).
+    Source: DSSAT-CSM v4.8.6.0 Soil/SoilWater/WATBAL.for:139-148, 270, 276-459, 531-533 (BSD-3).
     """
     c = params.coef()
-    soil = _rate_soil(params, forcing_t)
+    soil = state.soil_prop
     sw = state.sw
     dt = sw.dtype
     sn = snowfall(forcing_t.tmax, forcing_t.rain, state.snow, c)
@@ -401,7 +413,9 @@ def bucket_rate(state: BucketState, params: BucketParams, forcing_t: BucketForci
         truncation=trunc,
         winf=winf,
     )
-    return eqx.tree_at(lambda s: (s.flux, s.snow), state, (flux, sn.snow))
+    return eqx.tree_at(
+        lambda s: (s.flux, s.snow, s.dlayr_yest), state, (flux, sn.snow, jnp.asarray(soil.dlayr, dt))
+    )
 
 
 # --------------------------------------------------------------------------- INTEGR
@@ -414,6 +428,8 @@ def bucket_rate(state: BucketState, params: BucketParams, forcing_t: BucketForci
         "evap_layers",
         "pet.soil_evaporation",
         "pet.residue_evaporation",
+        "dlayr_yest",
+        "soil_prop.dlayr",
     ),
     writes=("sw", "theta", "mulch_wat", "mulch_evap_prev", "flux.truncation"),
     source="DSSAT-CSM v4.8.6.0 Soil/SoilWater/WATBAL.for INTEGR (BSD-3)",
@@ -456,15 +472,16 @@ def bucket_integrate(state: BucketState, params: BucketParams, forcing_t: Bucket
     """``WATBAL`` INTEGR: the day's water content from the RATE changes, the root uptake (P4
     ``sink_in.uptake``) and the soil evaporation (P5 ``soil_evaporation`` from layer 1, or
     :attr:`BucketState.evap_layers` with the SALUS method), rounded to 1e-6; the mulch water from
-    the interception and the mulch evaporation (P5 ``residue_evaporation``). Reads the forcing's
-    ``soil`` and ``dlayr_end`` when given. Publishes ``theta`` on the core grid.
+    the interception and the mulch evaporation (P5 ``residue_evaporation``), on the thickness of the
+    day's rates (``dlayr_yest``) and the day's thickness (PS1 ``soil_prop.dlayr``, after ``SOILDYN``
+    INTEGR). Publishes ``theta`` on the core grid.
 
-    Source: DSSAT-CSM v4.8.6.0 Soil/SoilWater/WATBAL.for:465-533, Soil/Mulch/MULCHWAT.for:157-167 (BSD-3).
+    Source: DSSAT-CSM v4.8.6.0 Soil/SoilWater/WATBAL.for:139-148, 465-533, Soil/Mulch/MULCHWAT.for:157-167
+    (BSD-3).
     """
     c = params.coef()
-    soil = _rate_soil(params, forcing_t)
-    dy = soil.dlayr  # DLAYR_YEST: the thickness the day's rates were computed on
-    dl = _end_dlayr(params, forcing_t, soil)
+    dy = state.dlayr_yest  # DLAYR_YEST, the thickness of the day's rates (WATBAL.for:270, 531-533)
+    dl = state.soil_prop.dlayr
     f = state.flux
     dt = state.sw.dtype
     salus = jnp.asarray(params.salus_es, dtype=bool)
@@ -501,16 +518,14 @@ BUCKET_LEDGER_OUTFLOWS: tuple[str, ...] = (
 )
 
 
-def bucket_storage(state: BucketState, params: BucketParams, forcing_t: BucketForcing | None = None) -> Array:
-    """Water stored by the bucket [cm]: ``sum(SW DLAYR)`` (today's thickness) + snow + mulch water.
+def bucket_storage(state: BucketState, params: Any = None, forcing_t: Any = None) -> Array:
+    """Water stored by the bucket [cm]: ``sum(SW DLAYR)`` on the day's thickness (PS1
+    ``soil_prop.dlayr`` of the state) + snow + mulch water. ``params`` and ``forcing_t`` are not read
+    (the signature of a ledger storage).
 
     Source: DSSAT-CSM v4.8.6.0 Soil/SoilWater/WATBAL.for:605-620 (SUMSW); Soil/SoilWater/WBAL.for.
     """
-    dl = params.soil.dlayr
-    if forcing_t is not None:
-        soil = _rate_soil(params, forcing_t)
-        dl = _end_dlayr(params, forcing_t, soil)
-    return jnp.sum(state.sw * dl, axis=-1) + (state.snow + state.mulch_wat) * CM_PER_MM
+    return jnp.sum(state.sw * state.soil_prop.dlayr, axis=-1) + (state.snow + state.mulch_wat) * CM_PER_MM
 
 
 def bucket_ledger_channels(at: str = "soil_water") -> tuple[dict[str, Channel], dict[str, Channel]]:

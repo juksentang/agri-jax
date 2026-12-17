@@ -29,6 +29,7 @@ from agrijax.core.process import lookup, process
 from agrijax.core.runtime import run
 from agrijax.iface.soil import SinkInputs
 from agrijax.iface.surface import PETFluxes
+from agrijax.processes.soil_dyn import soil_record
 from agrijax.processes.soil_water.bucket import (
     BUCKET_LEDGER_INFLOWS,
     BUCKET_LEDGER_OUTFLOWS,
@@ -398,7 +399,9 @@ def _day_inputs(seed: int, salus: bool = False):
     evap = np.where(np.arange(N_L) < 2, rng.uniform(0.0, 0.05, (N_DAY, N_L)), 0.0) * (dlayr > 0)
     extra = {"uptake": jnp.asarray(uptake), "evap": jnp.asarray(evap), "es": jnp.asarray(rng.uniform(0.0, 0.3, N_DAY)),
              "em": jnp.asarray(rng.uniform(0.0, 0.02, N_DAY))}  # fmt: skip
-    s0 = BucketState.initial(sw, mulch_wat=0.3).replace(pet=PETFluxes.zeros())
+    rec = soil_record(**{k: getattr(soil, k) for k in ("dlayr", "ds", "ll", "dul", "sat", "swcn", "cn", "swcon")},
+                      bd=jnp.zeros_like(soil.dlayr), oc=jnp.zeros_like(soil.dlayr))  # fmt: skip
+    s0 = BucketState.initial(sw, soil_prop=rec, mulch_wat=0.3).replace(pet=PETFluxes.zeros())
     return p, f, s0, extra
 
 
@@ -479,10 +482,10 @@ def test_day_gradients_are_finite() -> None:
     )
 
     def loss(q):
-        pp = dataclasses.replace(
-            p, soil=p.soil.replace(swcon=q[0], cn=q[1]), coefficients=C.as_arrays().replace(upflow_dbar0=q[2])
-        )
-        return jnp.sum(run(model, pp, df, state)["soil_water.flux.drain"])
+        pp = dataclasses.replace(p, coefficients=C.as_arrays().replace(upflow_dbar0=q[2]))
+        b = state["soil_water"]
+        st = {**state, "soil_water": b.replace(soil_prop=b.soil_prop.replace(swcon=q[0], cn=q[1]))}
+        return jnp.sum(run(model, pp, df, st)["soil_water.flux.drain"])
 
     g = jax.grad(loss)(jnp.asarray([0.5, 78.0, 0.88]))
     assert np.all(np.isfinite(np.asarray(g))) and float(g[0]) > 0.0, g

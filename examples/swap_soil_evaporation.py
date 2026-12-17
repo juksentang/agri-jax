@@ -35,6 +35,7 @@ from agrijax.models.day_dssat486 import (  # noqa: E402
     day_params,
     day_processes,
     initial_state,
+    site_soil_record,
     soil_evaporation_params_problems,
 )
 from agrijax.processes.crop.ceres_maize import CeresMaizeState  # noqa: E402
@@ -99,7 +100,7 @@ def inputs(soil_evaporation: str) -> tuple[Any, Any, Any]:
     soil = params["soil"].soil
     sw0 = soil.ll + 0.7 * (soil.dul - soil.ll)
     state = initial_state(
-        bucket=BucketState.initial(sw0, dtype=jnp.float64),
+        bucket=BucketState.initial(sw0, soil_prop=site_soil_record(SITE), dtype=jnp.float64),
         soil_evap=SoilEvapState.initial(sw0, soil.dlayr, soil.ds, soil.dul, soil.ll, params["evap"].u),
         crop=CeresMaizeState.initial(params["crop"], 1),
         rootwu=RootwuState.initial(1, int(sw0.shape[-1]), jnp.float64),

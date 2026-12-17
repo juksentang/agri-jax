@@ -141,6 +141,7 @@ def test_list_processes_filters() -> None:
         "ceres_maize.n_floor",
         "ceres_maize.n_tissue",
         "ceres_maize.n_uptake",
+        "ceres_maize.nfacto",  # the computed P10 producer (state slot n_supply.<slot>)
         "ceres_maize.phenology",
         "ceres_maize.phenology",
         "ceres_maize.publish",

@@ -95,7 +95,7 @@ def _run(rs: list[Any], dev: jax.Device) -> tuple[dict[str, np.ndarray], Executi
     with jax.default_device(dev):
         ps = [h.params_of(r, soil_values, real4_sw) for r in rs]
         params = h._stack(ps)
-        state = h._stack([h.state_of(r, p, soil_values) for r, p in zip(rs, ps, strict=True)])
+        state = h._stack([h.state_of(r, p, soil_values, soildyn) for r, p in zip(rs, ps, strict=True)])
         forcing = h._stack([h.forcing_of(r, n, soil_values, soildyn) for r in rs])
         params, state, forcing = jax.device_put((params, state, forcing), dev)
         model = day_dssat486(SLOT).compile(

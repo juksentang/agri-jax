@@ -140,7 +140,6 @@ def _inputs(profile: SoilProfile, ic: list | None = IC) -> FreeRunInputs:
         "srad": f64(w.srad),
         "tmax_w": f64(w.tmax),
         "tmin_w": f64(w.tmin),
-        "dlayr_end": np.broadcast_to(f64(np.asarray(soil.dlayr, np.float32)), (n, soil.nl)).copy(),
     }
     return FreeRunInputs(
         key="SYNTH_t01", exp="SYNTH", trno=1, out=None, cultivar="IB0035", params_crop=pc,
@@ -367,6 +366,18 @@ def test_every_copy_holds_the_written_soil() -> None:
     for leaf in ("dul", "sat", "swcn", "cn", "swcon"):
         day = np.asarray(getattr(f["soil"].soil, leaf))
         assert np.all(day == np.asarray(getattr(bs, leaf))), leaf
+    # the season's first record PS1 and the soil-dynamics slot's daily series
+    rec = s["iface"]["soil_prop"]
+    series = f["soil_dyn"]
+    np.testing.assert_array_equal(np.asarray(rec.ll), want_ll, err_msg="record")
+    np.testing.assert_array_equal(
+        np.asarray(series.ll), np.broadcast_to(want_ll, (N_DAYS, 9)), err_msg="series"
+    )
+    for leaf in ("dul", "sat", "swcn", "cn", "swcon"):
+        np.testing.assert_array_equal(
+            np.asarray(getattr(rec, leaf)), np.asarray(getattr(bs, leaf)), err_msg=leaf
+        )
+        assert np.all(np.asarray(getattr(series, leaf)) == np.asarray(getattr(bs, leaf))), leaf
     np.testing.assert_array_equal(np.asarray(p["rootwu"].sat), np.asarray(bs.sat))
     np.testing.assert_array_equal(np.asarray(p["crop"].soil.dul), np.asarray(bs.dul))
     assert float(p["albedo"].dul1) == float(bs.dul[0]) == float(r4(0.11))

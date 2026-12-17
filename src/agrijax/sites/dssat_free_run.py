@@ -74,6 +74,7 @@ of a day's weather (the facade's weather gradient) reaches the hourly drivers to
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import os
 import shutil
@@ -88,6 +89,8 @@ import numpy as np
 
 from agrijax.core.units import MM_PER_CM
 from agrijax.crops import MAIZE, CropModel
+from agrijax.io.dssat._host import on_host
+from agrijax.sites.dssat_soil_props import soil_bd_oc
 
 __all__ = [
     "CERES_FREE_RUN",
@@ -590,7 +593,10 @@ class FreeRunInputs:
         )
 
     def forcing(self, n: int | None = None) -> dict[str, Any]:
-        """The day's global forcing over ``n`` days (default the season): after the reference season
+        """The day's global forcing over ``n`` days (default the season), with the soil-dynamics slot's
+        daily series (``soil_dyn``: the reference run's ``SOILPROP`` at the INTEGR exit of each day for a
+        run with a ``SOILDYN`` replay, else the static soil tiled) beside the bucket's RATE-phase row
+        ``soil.soil``: after the reference season
         the real days of :attr:`extension` (native inputs with ``extend_days``), then the last day
         repeated with rain and irrigation 0 (padding: it only brings the runs of a batch group to one
         length; the season readout never reads it, :meth:`last_real_day`). The crop's entries are the
@@ -598,6 +604,7 @@ class FreeRunInputs:
         ``EOP`` and ``TRWUP`` of the day's own modules)."""
         from agrijax.models.day_dssat486 import dssat_soil_values
         from agrijax.processes.pet.spam_dssat import SpamWeather
+        from agrijax.processes.soil_dyn import REPLAY_FORCING, SoilPropSeries
         from agrijax.processes.soil_water.bucket import BucketForcing, BucketSoil, MulchForcing
 
         n = self.n_days if n is None else int(n)
@@ -614,12 +621,19 @@ class FreeRunInputs:
         n_real = self.n_days + m
         j = lambda x: jnp.asarray(_pad(np.asarray(x, dtype=np.float64), n))  # noqa: E731
         conv = lambda x: dssat_soil_values(x, SOIL_VALUES)  # noqa: E731
+        st = self.site
+        tile = lambda v: np.broadcast_to(conv(v), (n_real, *np.shape(v)))  # noqa: E731
+        zero = np.zeros(np.shape(st.dlayr))
+        # BD and OC: the site's (every builder reads them from the soil file, `soil_bd_oc`); 0
+        # only for a site made by hand without them (constant in every run of the sets)
+        bd_oc = {k: j(tile(zero if getattr(st, k) is None else getattr(st, k))) for k in ("bd", "oc")}
         if self.soildyn:
+            # the RATE-phase rows (WATBAL RATE's SOILPROP) and the slot's series at the INTEGR exit
             soil = BucketSoil(**{k: j(conv(decimal_of(s[f"soil_{k}"]))) for k in (*SOILPROP, "cn", "swcon")})
-            dlayr_end = j(conv(decimal_of(s["dlayr_end"])))
+            sd = SoilPropSeries(
+                **{k: j(conv(decimal_of(s[f"sd_{k}"]))) for k in (*SOILPROP, "cn", "swcon")}, **bd_oc
+            )
         else:
-            st = self.site
-            tile = lambda v: np.broadcast_to(conv(v), (n_real, *np.shape(v)))  # noqa: E731
             soil = BucketSoil(
                 dlayr=j(tile(st.dlayr)),
                 ds=j(tile(st.ds)),
@@ -630,7 +644,7 @@ class FreeRunInputs:
                 cn=j(tile(st.cn)),
                 swcon=j(tile(st.swcon)),
             )
-            dlayr_end = soil.dlayr
+            sd = SoilPropSeries(**{k: getattr(soil, k) for k in (*SOILPROP, "cn", "swcon")}, **bd_oc)
         mulch = MulchForcing(
             mass=j(s["m_mass"]), cover=j(s["m_cover"]), new_mass=j(s["m_new"]), watfac=j(s["m_watfac"])
         )
@@ -642,7 +656,6 @@ class FreeRunInputs:
             irrigation=zero_after(s["irrigation"]),
             mulch=mulch,
             soil=soil,
-            dlayr_end=dlayr_end,
         )
         weather = SpamWeather(
             tavg=j(s["tavg"]),
@@ -656,6 +669,7 @@ class FreeRunInputs:
         base = {
             "soil": bf,
             "spam": {"weather": weather, "mulch_am": j(s["mulch_am"]), "mulch_extfac": j(s["mulch_extfac"])},
+            REPLAY_FORCING: sd,
         }
         return self.part.forcing(base, fc)
 
@@ -666,11 +680,34 @@ class FreeRunInputs:
         p = self.params() if params is None else params
         return self.part.initial_state(p, self.soil_state(p))
 
+    def soil_record(self) -> Any:
+        """The season's first record PS1 (:class:`~agrijax.iface.soil_prop.SoilProperties`): for a run
+        with a ``SOILDYN`` replay the first RATE-phase row of the tables (what the RATE calls of the
+        first day read), else the static soil of :attr:`site`
+        (:func:`~agrijax.models.day_dssat486.site_soil_record`, the row the forcing tiles)."""
+        from agrijax.models.day_dssat486 import dssat_soil_values, site_soil_record
+        from agrijax.processes.soil_dyn import soil_record
+
+        st = self.site
+        if not self.soildyn:
+            return site_soil_record(st, SOIL_VALUES)
+        s = self.series
+        first: dict[str, Any] = {
+            k: jnp.asarray(dssat_soil_values(decimal_of(np.asarray(s[f"soil_{k}"])[0]), SOIL_VALUES))
+            for k in (*SOILPROP, "cn", "swcon")
+        }
+        zero = np.zeros(np.shape(st.dlayr))
+        bd_oc: dict[str, Any] = {
+            k: jnp.asarray(dssat_soil_values(zero if getattr(st, k) is None else getattr(st, k), SOIL_VALUES))
+            for k in ("bd", "oc")
+        }
+        return soil_record(**first, **bd_oc)
+
     def soil_state(self, params: dict[str, Any]) -> dict[str, Any]:
         """The crop-neutral parts of the morning state, as keyword arguments of
-        :func:`agrijax.models.day_dssat486.initial_state`: ``bucket``, ``soil_evap``, ``rootwu``,
-        ``salb`` and ``storage0`` (from :attr:`sw0`, :attr:`snow0`, :attr:`mulch0`,
-        :attr:`mulch_evap0` and the day's ``params``)."""
+        :func:`agrijax.models.day_dssat486.initial_state`: ``bucket`` (with the season's first soil
+        record, :meth:`soil_record`), ``soil_evap``, ``rootwu``, ``salb`` and ``storage0`` (from
+        :attr:`sw0`, :attr:`snow0`, :attr:`mulch0`, :attr:`mulch_evap0` and the day's ``params``)."""
         from agrijax.models.day_dssat486 import dssat_soil_values
         from agrijax.processes.soil_water.bucket import BucketState
         from agrijax.processes.soil_water.bucket_evap import SoilEvapState
@@ -679,7 +716,12 @@ class FreeRunInputs:
         p = params
         sw0 = jnp.asarray(dssat_soil_values(self.sw0, SOIL_VALUES))
         b = BucketState.initial(
-            sw0, snow=self.snow0, mulch_wat=self.mulch0, mulch_evap_prev=self.mulch_evap0, dtype=jnp.float64
+            sw0,
+            soil_prop=self.soil_record(),
+            snow=self.snow0,
+            mulch_wat=self.mulch0,
+            mulch_evap_prev=self.mulch_evap0,
+            dtype=jnp.float64,
         )
         soil = p["soil"].soil
         se = SoilEvapState.initial(sw0, soil.dlayr, soil.ds, soil.dul, soil.ll, p["evap"].u)
@@ -772,6 +814,24 @@ class NativeInputError(NotImplementedError):
         )
 
 
+def _pest_check(
+    key: str, fx: Path, x: Mapping[str, Any], trno: int, params_crop: Any, data_root: Path
+) -> None:
+    """Raise :class:`NativeInputError` for a CERES-Maize treatment with ``ISWDIS = Y`` and a pest damage
+    in its T file after planting, by the nitrogen day's rule
+    (:func:`agrijax.sites.ceres_n_free_run._pest_refusal`: ``PEST`` applies the damage only with
+    ``ISWDIS = Y``, Plant/Generic-Pest/PEST.for:174-178, called from
+    Plant/CERES-Maize/MZ_CERES.for:443, 461, 605, 625, 863; without a damage it changes nothing and the
+    treatment is admitted). ``data_root``: the DSSAT data directory holding ``Pest/``."""
+    from agrijax.sites.ceres_n_free_run import PEST_FILE, _pest_refusal
+
+    pst = data_root / PEST_FILE
+    yrplt = int(np.asarray(params_crop.yrplt).reshape(-1)[0])
+    why = _pest_refusal(fx, x, trno, yrplt, pst) if pst.is_file() else None
+    if why:
+        raise NativeInputError(key, [why])
+
+
 @dataclass
 class CropPart:
     """What both sources take from the reference run (:func:`reference_crop_part`): the crop's
@@ -843,6 +903,7 @@ def dssat_data_dir(root: str | os.PathLike[str]) -> Path:
     raise FileNotFoundError(f"no Genotype directory under {r} (source/Data, Data or bin)")
 
 
+@on_host()
 def free_run_inputs(
     filex: str | os.PathLike[str],
     trno: int,
@@ -924,9 +985,19 @@ def free_run_inputs(
     out = Path(ref_out)
     cp = crop_part or CERES_FREE_RUN
     crop = reference_crop_part(fx, trno, out, genotype, wdir, cp)
+    from agrijax.io.dssat import read_filex
+
+    if cp is CERES_FREE_RUN:
+        _pest_check(key, fx, read_filex(fx), trno, crop.params, stdd.parent)
     if source == "tables":
         assert data_dir is not None
         part = table_series(key, crop, Path(data_dir))
+        sdirs = (
+            [Path(d) for d in soil_dirs]
+            if soil_dirs is not None
+            else [fx.parent, eng / "example_data" / "Soil"]
+        )
+        part["site"] = _with_bd_oc(key, fx, trno, part["site"], sdirs)
     else:
         sdirs = (
             [Path(d) for d in soil_dirs]
@@ -951,8 +1022,6 @@ def free_run_inputs(
         part["notes"]["extension_days"] = len(ext)
         if part["nl"] != crop.nl:
             raise ValueError(f"{key}: {part['nl']} native soil layers, {crop.nl} in DSSAT48.INP")
-    from agrijax.io.dssat import read_filex
-
     harvs = harvest_option(read_filex(fx), trno)
     check_harvest(key, harvs, crop.summary, crop.days)
     return FreeRunInputs(
@@ -968,6 +1037,26 @@ def free_run_inputs(
         crop=cp,
         **part,
     )
+
+
+def _with_bd_oc(key: str, fx: Path, trno: int, site: Any, soil_dirs: Sequence[Path]) -> Any:
+    """``site`` (read from the tables, which hold no ``BD`` or ``OC``) with the ``BD`` and ``OC`` of
+    the treatment's soil file (:func:`~agrijax.sites.dssat_soil_props.soil_bd_oc`) on the same layers."""
+    from agrijax.io.dssat import read_filex
+    from agrijax.io.dssat.native_management import switches, treatment_levels
+    from agrijax.io.dssat.native_soil import find_soil_profile, native_soil
+
+    x = read_filex(fx)
+    fl = x["FIELDS"][int(treatment_levels(x, trno)["FL"])]
+    prof = find_soil_profile(str(fl["ID_SOIL"]).strip(), list(soil_dirs))
+    soil = native_soil(prof, switches(x, trno).mesol)
+    if not np.array_equal(np.asarray(soil.dlayr, np.float64), np.asarray(site.dlayr, np.float64)):
+        raise ValueError(
+            f"{key}: the soil file's layers {np.asarray(soil.dlayr).tolist()} are not the tables' "
+            f"{np.asarray(site.dlayr).tolist()}"
+        )
+    bd, oc = soil_bd_oc(prof, soil)
+    return dataclasses.replace(site, bd=bd, oc=oc)
 
 
 def _yrdoy_next(yrdoy: int, days: int) -> int:
@@ -1037,18 +1126,27 @@ def table_series(key: str, crop: CropPart, data: Path) -> dict[str, Any]:
     si_dates, si = _table(data / SPAM_TABLES, f"{key}_spam_in")
     d = data / DSW_TABLES / key
     rate_dates, ri = _table(d, "wb_rate_in")
-    _, ii = _table(d, "wb_integr_in")
+    integr_dates, ii = _table(d, "wb_integr_in")
     _, mri = _table(d, "mulch_rate_in")
     _, si0 = _table(d, "wb_seasinit_in")
     pmf = 0.0
     if (d / "rnoff_in.npz").is_file():
         pmf = float(_table(d, "rnoff_in")[1]["PMFRACTION"][0])
     pos = {int(x): i for i, x in enumerate(rate_dates.tolist())}
+    ipos = {int(x): i for i, x in enumerate(integr_dates.tolist())}
     spos = {int(x): i for i, x in enumerate(si_dates.tolist())}
-    missing = [int(x) for x in days if int(x) not in pos or int(x) not in spos]
+    missing = [int(x) for x in days if int(x) not in pos or int(x) not in ipos or int(x) not in spos]
     if missing:
-        raise ValueError(f"{key}: crop days without a WATBAL / SPAM table row: {missing[:5]}")
+        raise ValueError(f"{key}: crop days without a WATBAL (RATE, INTEGR) / SPAM table row: {missing[:5]}")
+    absent = [f"SP_{k.upper()}" for k in (*SOILPROP, "cn", "swcon") if f"SP_{k.upper()}" not in ii]
+    if absent:
+        raise ValueError(
+            f"{key}: the WATBAL INTEGR table (wb_integr_in) holds no {absent}: the day's SOILPROP at the "
+            "INTEGR exit is read from it (tables made with the WATBAL request of scripts/n/n_requests.json "
+            "hold every SP_ field at every phase)"
+        )
     at = np.asarray([pos[int(x)] for x in days])
+    iat = np.asarray([ipos[int(x)] for x in days])
     sat_ = np.asarray([spos[int(x)] for x in days])
     nl = int(ri["SP_NLAYR"][0])
     if nl != crop.nl:
@@ -1068,9 +1166,13 @@ def table_series(key: str, crop: CropPart, data: Path) -> dict[str, Any]:
     daily = {k: lay(ri, f"SP_{k.upper()}", at) for k in SOILPROP}
     daily["cn"] = sca(ri, "SP_CN", at)
     daily["swcon"] = sca(ri, "SP_SWCON", at)
-    dlayr_end = lay(ii, "SP_DLAYR", at)
+    # SOILPROP at the INTEGR exit (after SOILDYN INTEGR, which SOIL calls before WATBAL): every field
+    # from WATBAL INTEGR's own row of the day, the last day included (SOIL.for:126-130)
+    integr = {k: lay(ii, f"SP_{k.upper()}", iat) for k in SOILPROP}
+    integr["cn"] = sca(ii, "SP_CN", iat)
+    integr["swcon"] = sca(ii, "SP_SWCON", iat)
     changes = any(np.any(daily[k] != static[k][None, :]) for k in SOILPROP) or bool(
-        np.any(dlayr_end != static["dlayr"][None, :])
+        np.any(integr["dlayr"] != static["dlayr"][None, :])
     )
     changes |= bool(np.any(daily["cn"] != static_cn) or np.any(daily["swcon"] != static_swcon))
     mesev = _chr(si["MESEV"][0])
@@ -1107,8 +1209,8 @@ def table_series(key: str, crop: CropPart, data: Path) -> dict[str, Any]:
         "srad": sca(si, "SRAD_W", sat_),
         "tmax_w": sca(si, "TMAX_W", sat_),
         "tmin_w": sca(si, "TMIN_W", sat_),
-        "dlayr_end": dlayr_end,
         **{f"soil_{k}": v for k, v in daily.items()},
+        **{f"sd_{k}": v for k, v in integr.items()},
     }
     ksevap, ktrans = spam_extinction(key, si)
     return {
@@ -1279,6 +1381,7 @@ def native_soil_series(
         meinf=sw.infil,
         actwtd=1000.0,
         pmfraction=0.0,
+        **dict(zip(("bd", "oc"), soil_bd_oc(prof, soil), strict=True)),
     )
     n = int(dd.shape[0])
     f64 = lambda v: np.asarray(v, dtype=np.float32).astype(np.float64)  # noqa: E731
@@ -1299,7 +1402,6 @@ def native_soil_series(
         "srad": f64(w.srad),
         "tmax_w": f64(w.tmax),
         "tmin_w": f64(w.tmin),
-        "dlayr_end": np.broadcast_to(f64(np.asarray(soil.dlayr, np.float32)), (n, soil.nl)).copy(),
     }
     return {
         "nl": soil.nl,
@@ -1425,6 +1527,7 @@ def native_inp(
     }
 
 
+@on_host()
 def dssat_free_inputs(
     filex: str | os.PathLike[str],
     trno: int,
@@ -1490,6 +1593,8 @@ def dssat_free_inputs(
     cul = Path(cul_file) if cul_file is not None else genotype / rec.cul
     inp = native_inp(x, trno, soil_dirs, cul, first, crop=cp)
     params = cp.native_params(inp, genotype)
+    if cp is CERES_FREE_RUN:
+        _pest_check(key, fx, x, trno, params, Path(standard_dir).parent)
     from agrijax.io.dssat.native_crop import last_weather_day
 
     window = int(window_days or cp.window_days or SEASON_WINDOW) + int(extend_days)
@@ -1514,7 +1619,9 @@ def dssat_free_inputs(
     )
     # the season: the published cultivar simulated over the window, up to its maturity / harvest
     p0 = full.params()
-    o = run_sites_one(full, p0)
+    # run on the whole window (a window cut short by the weather files is padded): one compiled
+    # program for every treatment and scenario of the crop
+    o = run_sites_one(full, p0, run_days=max(window, n_win), state_params=p0)
     ist = np.asarray(o[cp.stage_output])[:, 0]
 
     def first_of(code: int) -> int | None:
@@ -1536,7 +1643,11 @@ def dssat_free_inputs(
     else:
         if mat is None:
             raise NativeInputError(
-                key, [f"the crop does not reach maturity within {n_win} days of the start"]
+                key,
+                [
+                    f"the crop does not reach maturity within {n_win} days of the start (the window ends on "
+                    f"{last}, at the latest where the weather files end or hold a record DSSAT stops on)"
+                ],
             )
         end = mat
     n = end + 1
@@ -1545,8 +1656,9 @@ def dssat_free_inputs(
     tail = lambda a: np.asarray(a)[n : n + int(extend_days)]  # noqa: E731
     series = {k: cut(v) for k, v in part["series"].items()}
     ext = {k: tail(v) for k, v in part["series"].items()} if extend_days else {}
-    fc_season = jax.tree.map(lambda a: jnp.asarray(cut(a)), fc)
-    fc_ext = jax.tree.map(lambda a: jnp.asarray(tail(a)), fc) if extend_days else None
+    # device_put, not jnp.asarray: the same arrays without a compiled conversion per season length
+    fc_season = jax.tree.map(lambda a: jax.device_put(cut(a)), fc)
+    fc_ext = jax.tree.map(lambda a: jax.device_put(tail(a)), fc) if extend_days else None
     pos_of = lambda code: first_of(code)  # noqa: E731
     at = lambda i: float(days[i]) if i is not None and i < n else float("nan")  # noqa: E731
     summary = {
@@ -1587,18 +1699,29 @@ def dssat_free_inputs(
     )
 
 
-def run_sites_one(x: FreeRunInputs, params: dict[str, Any]) -> dict[str, np.ndarray]:
+def run_sites_one(
+    x: FreeRunInputs,
+    params: dict[str, Any],
+    *,
+    run_days: int | None = None,
+    state_params: dict[str, Any] | None = None,
+) -> dict[str, np.ndarray]:
     """Host-side: the day over all of ``x``'s days with ``params`` (the published cultivar's morning
-    state), daily outputs ``[days, ...]`` (one compiled program per soil evaporation and shape)."""
+    state: ``state_params``, default ``x.params()``), daily outputs ``[days, ...]`` (one compiled
+    program per soil evaporation and shape). ``run_days`` (at least ``x.n_days``) runs that many days,
+    the forcing padded as :meth:`FreeRunInputs.forcing` pads it, and returns the outputs of ``x``'s own
+    days: the day is causal, so they are those of the unpadded run, and every treatment run on the same
+    ``run_days`` shares one compiled program."""
     from agrijax.core.runtime import run_sites
 
+    n = x.n_days if run_days is None else int(run_days)
     out = run_sites(
         x.part.model(x.mesev),
         stack_trees([params]),
-        stack_trees([x.forcing(x.n_days)]),
-        stack_trees([x.state(x.params())]),
+        stack_trees([x.forcing(n)]),
+        stack_trees([x.state(x.params() if state_params is None else state_params)]),
     )
-    return {k: np.asarray(v)[0] for k, v in out.items()}
+    return {k: np.asarray(v)[0][: x.n_days] for k, v in out.items()}
 
 
 def stack_trees(trees: Sequence[Any]) -> Any:

@@ -118,19 +118,18 @@ def _no_skip() -> bool:
 _unexpected_skips: list[str] = []
 
 
-@pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]):  # type: ignore[no-untyped-def]
-    outcome = yield
-    report = outcome.get_result()
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    """Collect the skips without ``allow_skip``. Read from the report, not from the item: with ``pytest -n``
+    the tests run in worker processes and only their reports reach the process that sets the exit code."""
     # xfail outcomes are reported as "skipped" by pytest (with ``wasxfail``); they are not skips
     if (
         report.skipped
         and not hasattr(report, "wasxfail")
         and _no_skip()
-        and item.get_closest_marker("allow_skip") is None
+        and "allow_skip" not in report.keywords
     ):
         reason = report.longrepr[-1] if isinstance(report.longrepr, tuple) else str(report.longrepr)
-        _unexpected_skips.append(f"{item.nodeid}: {reason}")
+        _unexpected_skips.append(f"{report.nodeid}: {reason}")
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:

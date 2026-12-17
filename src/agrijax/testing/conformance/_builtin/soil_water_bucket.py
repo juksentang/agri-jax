@@ -12,6 +12,10 @@ Synthetic soil of five DSSAT layers (5, 10, 15, 20, 30 cm) plus one padded layer
 * INTEGR ``nominal``: a RATE flux record, root uptake in the top four layers and soil evaporation
   from layer 1 (Ritchie); ``salus``: the same with the SALUS per-layer evaporation.
 
+Both processes read the soil of the day from the record PS1 (``soil_prop``, bound at
+``iface.soil_prop``), here the synthetic soil as a constant record (the record form of a day
+without a daily series); the forcing carries no soil.
+
 The integration's balance closes with its own flows (the RATE changes, the uptake, the
 evaporation, the mulch water and the truncation); the whole day with the ledger is checked in
 ``tests/unit/test_bucket.py``.
@@ -25,7 +29,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from agrijax.iface.soil import SinkInputs
+from agrijax.iface.soil_prop import SoilProperties
 from agrijax.iface.surface import PETFluxes
+from agrijax.processes.soil_dyn import soil_record
 from agrijax.processes.soil_water.bucket import (
     WATBAL_COEFFICIENTS,
     BucketFluxes,
@@ -62,6 +68,24 @@ def _soil(rng: np.random.Generator, dtype: Any, capped: bool) -> BucketSoil:
     )
 
 
+def _record(soil: BucketSoil) -> SoilProperties:
+    """The record PS1 of the synthetic soil (no bulk density or organic carbon: the bucket reads
+    neither)."""
+    z = jnp.zeros_like(soil.dlayr)
+    return soil_record(
+        dlayr=soil.dlayr,
+        ds=soil.ds,
+        ll=soil.ll,
+        dul=soil.dul,
+        sat=soil.sat,
+        swcn=soil.swcn,
+        bd=z,
+        oc=z,
+        cn=soil.cn,
+        swcon=soil.swcon,
+    )
+
+
 def _params(soil: BucketSoil, dtype: Any, salus: bool = False) -> BucketParams:
     return BucketParams(
         soil=soil,
@@ -88,9 +112,10 @@ def _forcing(rng: np.random.Generator, dtype: Any, rain: np.ndarray) -> BucketFo
     )
 
 
-def _state(sw: np.ndarray, dtype: Any, rng: np.random.Generator) -> BucketState:
+def _state(sw: np.ndarray, dtype: Any, rng: np.random.Generator, soil: BucketSoil) -> BucketState:
     s = BucketState.initial(
         np.where(ACTIVE, sw, 0.0),
+        soil_prop=_record(soil),
         mulch_wat=float(rng.uniform(0.1, 0.4)),
         mulch_evap_prev=float(rng.uniform(0.05, 0.2)),
         dtype=dtype,
@@ -111,7 +136,7 @@ def make_rate(rng: np.random.Generator, dtype: Any, variant: str) -> tuple[Any, 
     else:
         sw = dul + rng.uniform(0.01, 0.05, N)
         rain = np.array([rng.uniform(20.0, 40.0), 0.0, rng.uniform(2.0, 6.0)])
-    return _state(sw, dtype, rng), _params(soil, dtype), _forcing(rng, dtype, rain)
+    return _state(sw, dtype, rng, soil), _params(soil, dtype), _forcing(rng, dtype, rain)
 
 
 def make_integrate(rng: np.random.Generator, dtype: Any, variant: str) -> tuple[Any, Any, Any]:
@@ -120,7 +145,7 @@ def make_integrate(rng: np.random.Generator, dtype: Any, variant: str) -> tuple[
     ll, dul = (np.asarray(x, float) for x in (soil.ll, soil.dul))
     sw = np.where(ACTIVE, ll + rng.uniform(0.3, 0.9, N) * (dul - ll), 0.0)
     salus = variant == "salus"
-    s = _state(sw, dtype, rng)
+    s = _state(sw, dtype, rng, soil)
     t = lambda x: jnp.asarray(np.where(ACTIVE, x, 0.0), dtype)  # noqa: E731
     z = jnp.zeros((), dtype)
     flux = BucketFluxes.zeros(N, dtype).replace(
@@ -170,6 +195,14 @@ def _outflow(b: BucketState, a: BucketState, p: BucketParams, f: Any) -> Any:
     )
 
 
+_NO_SLOT_CONTRACT = (
+    "the bucket reads the soil properties from PS1 (iface.soil_prop), a port of the DSSAT-CSM day's "
+    "contract (agrijax.iface.contract.DSSAT_PORTS), not of the slot contracts (SLOT_CONTRACTS), which "
+    "describe the RZWQM2 day; the DSSAT day checks the bucket's ports when it compiles "
+    "(Day.check with exact_lags, tests/unit/test_day_dssat486.py, tests/unit/test_soil_prop_ports.py)"
+)
+
+
 def cases() -> list[ConformanceCase]:
     return [
         ConformanceCase(
@@ -178,14 +211,16 @@ def cases() -> list[ConformanceCase]:
             variants=("nominal", "wet"),
             n_days=N_DAYS,
             own="soil_water",
-            ports={},
+            ports={"soil_prop": "iface.soil_prop"},
+            slot_contract=None,
+            no_slot_contract=_NO_SLOT_CONTRACT,
             no_balance=(
                 "WATBAL RATE computes the day's changes (SWDELTS, SWDELTU, runoff, drainage) without "
                 "applying them; the stock changes at INTEGR, whose case closes the balance with these "
                 "changes, and the whole day closes the water ledger in tests/unit/test_bucket.py"
             ),
             grad=GradSpec(edge_variants=("dry",)),
-            forcing_fields=("rain", "tmax", "irrigation", "mulch", "soil"),
+            forcing_fields=("rain", "tmax", "irrigation", "mulch"),
             coefficient_sets=("coefficients",),
         ),
         ConformanceCase(
@@ -194,7 +229,9 @@ def cases() -> list[ConformanceCase]:
             variants=("nominal", "salus"),
             n_days=N_DAYS,
             own="soil_water",
-            ports={"pet": "iface.pet"},
+            ports={"pet": "iface.pet", "soil_prop": "iface.soil_prop"},
+            slot_contract=None,
+            no_slot_contract=_NO_SLOT_CONTRACT,
             balances=(Balance("water", "cm", _storage, _inflow, _outflow),),
             # flux.truncation is the rounded minus the unrounded water of each layer, a cancellation
             # of ~10 cm depths: float32 against float64 it differs by the float32 rounding of those
@@ -214,7 +251,6 @@ def cases() -> list[ConformanceCase]:
                 "derivative), so finite differences of the soil parameters are not a derivative check; "
                 "gradients through the whole day are checked finite in tests/unit/test_bucket.py"
             ),
-            forcing_fields=("soil", "dlayr_end"),
             coefficient_sets=("coefficients",),
         ),
     ]

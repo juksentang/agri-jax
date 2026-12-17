@@ -120,3 +120,11 @@ def test_trwup_against_the_spam_dump(table) -> None:
         if not r["run"].startswith("CTPA") and r["dump"]["trwup_max_abs"] > h.TRWUP_ATOL_M2
     }
     assert not m2, m2
+
+
+def test_the_days_soil_record_is_the_references_integr_exit_row(table) -> None:
+    """PS1 after each day is ``SOILPROP`` at the reference's INTEGR exit, exactly, on every run of the
+    replayed configuration (the thickness: the field the day's outputs carry)."""
+    rows = table["free"]
+    bad = {r["run"]: r["soil_prop"] for r in rows if r["soil_prop"]["dlayr_max_abs"] != 0.0}
+    assert not bad, bad

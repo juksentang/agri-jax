@@ -18,11 +18,14 @@ the winter-wheat runs identical to build486's) wrote, per run, the daily tables
 
 :func:`load_run` reads one run; :func:`inputs` turns a list of runs into batched model inputs (every
 run padded to the same layer count, ``dlayr = 0`` below its ``NLAYR``, and the same day count,
-zero forcing after its last day): the bucket parameters and forcing, with the day's ``SOILPROP``
-replayed, and the replay of what ``SPAM`` hands ``WATBAL`` INTEGR (``SWDELTX`` as the per-layer
-uptake ``-SWDELTX DLAYR_YEST``, ``ES``, the mulch evaporation and, for ``MESEV = 'S'``, the SALUS
-per-layer evaporation ``-SWDELTU DLAYR_YEST``). :func:`replay_model` is the day: a replay entry
-(the stand-in for SPAM), ``bucket_rate`` and ``bucket_integrate`` in DSSAT's order.
+zero forcing after its last day): the bucket parameters and forcing, the day's ``SOILPROP``
+replayed as the record PS1 (the season's first record the first RATE row, then the record at each
+day's INTEGR exit, ``wb_integr_in``'s ``SP_*``, written once a day before ``WATBAL`` INTEGR as
+``SOILDYN`` INTEGR does), and the replay of what ``SPAM`` hands ``WATBAL`` INTEGR (``SWDELTX`` as
+the per-layer uptake ``-SWDELTX DLAYR_YEST``, ``ES``, the mulch evaporation and, for
+``MESEV = 'S'``, the SALUS per-layer evaporation ``-SWDELTU DLAYR_YEST``). :func:`replay_model` is
+the day: ``bucket_rate``, a replay entry (the stand-in for SPAM), the record of the day (the
+stand-in for ``SOILDYN`` INTEGR) and ``bucket_integrate``, in DSSAT's order.
 """
 
 from __future__ import annotations
@@ -42,8 +45,10 @@ from agrijax.core.model import Model
 from agrijax.core.process import process
 from agrijax.core.state import Forcing, field
 from agrijax.core.units import CM_PER_MM
+from agrijax.iface.soil_prop import SoilProperties
 from agrijax.iface.surface import PETFluxes
 from agrijax.port import dumps
+from agrijax.processes.soil_dyn import soil_record
 from agrijax.processes.soil_water.bucket import (
     BucketForcing,
     BucketParams,
@@ -123,6 +128,21 @@ class ReplayForcing(Forcing):
     )
     es: Array = field(unit="cm d-1", dims=("T",), description="ES / 10")
     em: Array = field(unit="cm d-1", dims=("T",), description="mulch evaporation / 10")
+    soil_end: SoilProperties = field(description="SOILPROP at the day's INTEGR exit (the record PS1)")
+
+
+@process(
+    reads=(),
+    writes=("soil_prop",),
+    register=False,
+    source="test replay of DSSAT-CSM v4.8.6.0 SOILDYN INTEGR (the day's SOILPROP)",
+)
+def soil_replay(state: BucketState, params: Any, forcing_t: ReplayForcing) -> BucketState:
+    """The day's ``SOILPROP`` from the reference dump, written once a day before ``WATBAL`` INTEGR.
+
+    Source: DSSAT-CSM v4.8.6.0 Soil/SoilUtilities/SOILDYN.for:1399-1411; Soil/SOIL.for:126-130.
+    """
+    return state.replace(soil_prop=forcing_t.soil_end)
 
 
 @process(
@@ -176,10 +196,11 @@ def outputs(state: BucketState, params: BucketParams, forcing_t: ReplayForcing) 
 
 
 def replay_model() -> Model:
-    """SPAM replay, then RATE, then INTEGR (the replay writes only what INTEGR reads)."""
+    """RATE, the SPAM replay, the record of the day, then INTEGR (the replays write only what INTEGR
+    reads)."""
     return Model(
         BucketState,
-        [_bucket_view(bucket_rate), spam_replay, _bucket_view(bucket_integrate)],
+        [_bucket_view(bucket_rate), spam_replay, soil_replay, _bucket_view(bucket_integrate)],
         outputs=outputs,
         name="d1a_replay",
     )
@@ -207,6 +228,18 @@ def _scalar(r: Run, table: str, name: str, n_days: int) -> np.ndarray:
     return _series(r.v(table, name), n_days)
 
 
+def _record(r: Run, table: str, n_days: int, n_layer: int) -> SoilProperties:
+    """The ``SP_*`` fields of ``table`` as records PS1 ``[n_days, ...]`` (no bulk density or organic
+    carbon: the bucket reads neither)."""
+    lay = {
+        k: _layers(r, table, f"SP_{k.upper()}", n_days, n_layer)
+        for k in ("dlayr", "ds", "ll", "dul", "sat", "swcn")
+    }
+    sca = {k: _scalar(r, table, f"SP_{k.upper()}", n_days) for k in ("cn", "swcon")}
+    z = jnp.zeros_like(jnp.asarray(lay["dlayr"]))
+    return soil_record(**{k: jnp.asarray(v) for k, v in {**lay, **sca}.items()}, bd=z, oc=z)
+
+
 def _zero_after(a: np.ndarray, n: int) -> np.ndarray:
     a = a.copy()
     a[n:] = 0.0
@@ -226,7 +259,6 @@ def inputs(runs: list[Run], n_layer: int | None = None, n_days: int | None = Non
             k: _layers(r, ri, f"SP_{k.upper()}", nd, nl) for k in ("dlayr", "ds", "ll", "dul", "sat", "swcn")
         }
         sca = {k: _scalar(r, ri, f"SP_{k.upper()}", nd) for k in ("cn", "swcon")}
-        soil_t = BucketSoil(**{k: jnp.asarray(v) for k, v in {**lay, **sca}.items()})
         dly = _layers(r, ii, "DLAYR_YEST", nd, nl)
         mulch = MulchForcing(
             mass=jnp.asarray(_scalar(r, ri, "M_MASS", nd)),
@@ -239,8 +271,6 @@ def inputs(runs: list[Run], n_layer: int | None = None, n_days: int | None = Non
             tmax=jnp.asarray(_scalar(r, ri, "TMAX", nd)),
             irrigation=jnp.asarray(_zero_after(_scalar(r, ri, "IRRAMT", nd), n)),
             mulch=mulch,
-            soil=soil_t,
-            dlayr_end=jnp.asarray(_layers(r, ii, "SP_DLAYR", nd, nl)),
         )
         salus = _char(r.v(ri, "MESEV")[0]) == "S"
         swdeltx = _zero_after(_layers(r, ii, "SWDELTX", nd, nl), n)
@@ -251,6 +281,7 @@ def inputs(runs: list[Run], n_layer: int | None = None, n_days: int | None = Non
             evap_layers=jnp.asarray(-swdeltu * dly if salus else np.zeros_like(swdeltu)),
             es=jnp.asarray(_zero_after(_scalar(r, ii, "ES", nd), n) * CM_PER_MM),
             em=jnp.asarray(_zero_after(_scalar(r, "mulch_integr_in", "MULCHEVAP", nd), n) * CM_PER_MM),
+            soil_end=_record(r, ii, nd, nl),
         )
         soil0 = BucketSoil(**{k: jnp.asarray(v[0]) for k, v in {**lay, **sca}.items()})
         meinf = _char(r.v(ri, "MEINF")[0])
@@ -263,6 +294,7 @@ def inputs(runs: list[Run], n_layer: int | None = None, n_days: int | None = Non
         )
         s = BucketState.initial(
             _layers(r, ri, "SW", 1, nl)[0],
+            soil_prop=jax.tree_util.tree_map(lambda x: x[0], _record(r, ri, nd, nl)),
             snow=float(r.v(ri, "SNOW")[0]),
             mulch_wat=float(r.v("mulch_rate_in", "MULCHWAT")[0]),
             mulch_evap_prev=float(r.v("mulch_rate_in", "MULCHEVAP")[0]),
@@ -271,6 +303,10 @@ def inputs(runs: list[Run], n_layer: int | None = None, n_days: int | None = Non
         F.append(f)
         S.append(s)
     return tree_stack(P), tree_stack(F), tree_stack(S)
+
+
+def _day_of(tree: Any, d: int) -> Any:
+    return jax.tree_util.tree_map(lambda x: x[d], tree)
 
 
 def tree_stack(trees: list[Any]) -> Any:
@@ -298,8 +334,10 @@ def day_inputs(runs: list[Run], n_layer: int | None = None):
     snow = np.asarray([float(runs[i].v("wb_rate_in", "SNOW")[d]) for i, d in idx])
     mw = np.asarray([float(runs[i].v("mulch_rate_in", "MULCHWAT")[d]) for i, d in idx])
     me = np.asarray([float(runs[i].v("mulch_rate_in", "MULCHEVAP")[d]) for i, d in idx])
+    rates = [_record(r, "wb_rate_in", r.n_days, nl) for r in runs]
+    rec = tree_stack([_day_of(rates[i], d) for i, d in idx])
     s = s.replace(sw=jnp.asarray(sw), theta=jnp.asarray(sw), snow=jnp.asarray(snow), mulch_wat=jnp.asarray(mw),
-                  mulch_evap_prev=jnp.asarray(me))  # fmt: skip
+                  mulch_evap_prev=jnp.asarray(me), soil_prop=rec)  # fmt: skip
     return p, f, s, idx
 
 

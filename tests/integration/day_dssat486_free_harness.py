@@ -81,12 +81,14 @@ from agrijax.models.day_dssat486 import (  # noqa: E402
     day_processes,
     dssat_soil_values,
     initial_state,
+    site_soil_record,
     soil_evaporation_params_problems,
 )
 from agrijax.port import dumps  # noqa: E402
 from agrijax.processes.crop.ceres_maize import CeresMaizeState  # noqa: E402
 from agrijax.processes.pet.priestley_taylor import priestley_taylor  # noqa: E402
 from agrijax.processes.pet.spam_dssat import SpamWeather  # noqa: E402
+from agrijax.processes.soil_dyn import SoilPropSeries, soil_record  # noqa: E402
 from agrijax.processes.soil_water.bucket import (  # noqa: E402
     BucketForcing,
     BucketSoil,
@@ -386,9 +388,12 @@ def build(exp: str, trno: int, out: Path, data_dir: Path) -> Run:
     daily = {k: lay(ri, f"SP_{k.upper()}", at) for k in SOILPROP}
     daily["cn"] = sca(ri, "SP_CN", at)
     daily["swcon"] = sca(ri, "SP_SWCON", at)
-    dlayr_end = lay(ii, "SP_DLAYR", at)
+    # SOILPROP at the INTEGR exit (every field of WATBAL INTEGR's copy): the soil-dynamics slot's series
+    integr = {k: lay(ii, f"SP_{k.upper()}", at) for k in SOILPROP}
+    integr["cn"] = sca(ii, "SP_CN", at)
+    integr["swcon"] = sca(ii, "SP_SWCON", at)
     changes = any(np.any(daily[k] != static[k][None, :]) for k in SOILPROP) or bool(
-        np.any(dlayr_end != static["dlayr"][None, :])
+        np.any(integr["dlayr"] != static["dlayr"][None, :])
     )
     changes |= bool(np.any(daily["cn"] != static_cn) or np.any(daily["swcon"] != static_swcon))
     mesev = _chr(si["MESEV"][0])
@@ -425,8 +430,8 @@ def build(exp: str, trno: int, out: Path, data_dir: Path) -> Run:
         "srad": sca(si, "SRAD_W", sat_),
         "tmax_w": sca(si, "TMAX_W", sat_),
         "tmin_w": sca(si, "TMIN_W", sat_),
-        "dlayr_end": dlayr_end,
         **{f"soil_{k}": v for k, v in daily.items()},
+        **{f"sd_{k}": v for k, v in integr.items()},
     }
     ks = np.unique(np.asarray(si["KSEVAP"], dtype=np.float64))
     kt = np.unique(np.asarray(si["KTRANS"], dtype=np.float64))
@@ -506,14 +511,18 @@ def forcing_of(r: Run, n: int, soil_values: str, soildyn: bool) -> dict[str, Any
     s = r.series
     j = lambda x: jnp.asarray(_pad(np.asarray(x, dtype=np.float64), n))  # noqa: E731
     conv = lambda x: dssat_soil_values(x, soil_values)  # noqa: E731
+    st = r.site
+    tile = lambda v: np.broadcast_to(conv(v), (r.n_days, *np.shape(v)))  # noqa: E731
+    bd_oc = {k: j(tile(np.zeros(np.shape(st.dlayr)))) for k in ("bd", "oc")}
     if soildyn and r.soildyn:
         # the dumped REAL*4 values under the run's soil-value convention, as the static soil
-        # (``real4``: unchanged; ``input``: the decimal each value was read from)
+        # (``real4``: unchanged; ``input``: the decimal each value was read from): the RATE-phase rows
+        # of the bucket forcing and the slot's series at the INTEGR exit
         soil = BucketSoil(**{k: j(conv(decimal_of(s[f"soil_{k}"]))) for k in (*SOILPROP, "cn", "swcon")})
-        dlayr_end = j(conv(decimal_of(s["dlayr_end"])))
+        sd = SoilPropSeries(
+            **{k: j(conv(decimal_of(s[f"sd_{k}"]))) for k in (*SOILPROP, "cn", "swcon")}, **bd_oc
+        )
     else:
-        st = r.site
-        tile = lambda v: np.broadcast_to(conv(v), (r.n_days, *np.shape(v)))  # noqa: E731
         soil = BucketSoil(
             dlayr=j(tile(st.dlayr)),
             ds=j(tile(st.ds)),
@@ -524,7 +533,7 @@ def forcing_of(r: Run, n: int, soil_values: str, soildyn: bool) -> dict[str, Any
             cn=j(tile(st.cn)),
             swcon=j(tile(st.swcon)),
         )
-        dlayr_end = soil.dlayr
+        sd = SoilPropSeries(**{k: getattr(soil, k) for k in (*SOILPROP, "cn", "swcon")}, **bd_oc)
     mulch = MulchForcing(
         mass=j(s["m_mass"]), cover=j(s["m_cover"]), new_mass=j(s["m_new"]), watfac=j(s["m_watfac"])
     )
@@ -536,7 +545,6 @@ def forcing_of(r: Run, n: int, soil_values: str, soildyn: bool) -> dict[str, Any
         irrigation=zero_after(s["irrigation"]),
         mulch=mulch,
         soil=soil,
-        dlayr_end=dlayr_end,
     )
     weather = SpamWeather(
         tavg=j(s["tavg"]),
@@ -556,13 +564,30 @@ def forcing_of(r: Run, n: int, soil_values: str, soildyn: bool) -> dict[str, Any
         "crop": fc,
         "soil": bf,
         "spam": {"weather": weather, "mulch_am": j(s["mulch_am"]), "mulch_extfac": j(s["mulch_extfac"])},
+        "soil_dyn": sd,
     }
 
 
-def state_of(r: Run, params: dict[str, Any], soil_values: str) -> dict[str, Any]:
+def soil_record_of(r: Run, soil_values: str, soildyn: bool = True) -> Any:
+    """The season's first record PS1: the first RATE-phase row of a replayed run, else the static
+    soil (the builder's :meth:`~agrijax.sites.dssat_free_run.FreeRunInputs.soil_record`)."""
+    if not (soildyn and r.soildyn):
+        return site_soil_record(r.site, soil_values)
+    conv = lambda x: jnp.asarray(dssat_soil_values(x, soil_values))  # noqa: E731
+    zero = conv(np.zeros(np.shape(r.site.dlayr)))
+    first = {k: conv(decimal_of(np.asarray(r.series[f"soil_{k}"])[0])) for k in (*SOILPROP, "cn", "swcon")}
+    return soil_record(**first, bd=zero, oc=zero)
+
+
+def state_of(r: Run, params: dict[str, Any], soil_values: str, soildyn: bool = True) -> dict[str, Any]:
     sw0 = jnp.asarray(dssat_soil_values(r.sw0, soil_values))
     b = BucketState.initial(
-        sw0, snow=r.snow0, mulch_wat=r.mulch0, mulch_evap_prev=r.mulch_evap0, dtype=jnp.float64
+        sw0,
+        soil_prop=soil_record_of(r, soil_values, soildyn),
+        snow=r.snow0,
+        mulch_wat=r.mulch0,
+        mulch_evap_prev=r.mulch_evap0,
+        dtype=jnp.float64,
     )
     soil = params["soil"].soil
     se = SoilEvapState.initial(sw0, soil.dlayr, soil.ds, soil.dul, soil.ll, params["evap"].u)
@@ -601,7 +626,7 @@ def run_group(rs: list[Run], config: str, soil_evaporation: str | None = None) -
     params = _stack(ps)
     # the coupling flags themselves, on the host (inside jit only the static record is readable)
     assert not soil_evaporation_params_problems(params, impl), soil_evaporation_params_problems(params, impl)
-    state = _stack([state_of(r, p, soil_values) for r, p in zip(rs, ps, strict=True)])
+    state = _stack([state_of(r, p, soil_values, soildyn) for r, p in zip(rs, ps, strict=True)])
     forcing = _stack([forcing_of(r, n, soil_values, soildyn) for r in rs])
     model = day_dssat486(SLOT).compile(
         day_processes(SLOT, soil_evaporation=impl), outputs=day_outputs(SLOT), exact_lags=True
@@ -728,7 +753,7 @@ def compare(r: Run, o: dict[str, np.ndarray]) -> dict[str, Any]:
         )
         if col in et.columns
     }
-    dl_end = r.series["dlayr_end"]
+    dl_end = r.series["sd_dlayr"]
     swtd = np.sum(o["soil_sw"][:n, : r.nl] * dl_end, axis=-1) * MM_PER_CM
     layer_cols = [k for k in range(r.nl) if f"SW{k + 1}D" in sw.columns]
     sw_ref = np.stack([_by_day(sw, f"SW{k + 1}D", days) for k in layer_cols], -1) if layer_cols else None
@@ -758,6 +783,10 @@ def compare(r: Run, o: dict[str, np.ndarray]) -> dict[str, Any]:
                 np.abs(np.concatenate([[r.mulch0], o["mulch_wat"][: n - 1]]) - si["MULCHWAT"].astype(float))
             )
         ),
+    }
+    # PS1 after each day against the reference's SOILPROP at the INTEGR exit (WATBAL INTEGR's copy)
+    row["soil_prop"] = {
+        "dlayr_max_abs": float(np.max(np.abs(o["soil_dlayr"][:n, : r.nl] - np.asarray(dl_end, dtype=float))))
     }
     resid = o["residual"][:n] * MM_PER_CM
     row["ledger"] = {"max_abs_residual_mm": float(np.max(np.abs(resid))), "closure_mm": float(np.sum(resid))}

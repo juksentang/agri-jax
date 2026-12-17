@@ -48,7 +48,7 @@ MATURITY = 10
 def _season(r: h.Run, o: dict[str, np.ndarray]) -> dict[str, Any]:
     """Season totals of one run's outputs ``o`` (its slice of the batch)."""
     n = r.n_days
-    swtd = np.sum(o["soil_sw"][:n, : r.nl] * r.series["dlayr_end"], axis=-1) * h.MM_PER_CM
+    swtd = np.sum(o["soil_sw"][:n, : r.nl] * r.series["sd_dlayr"], axis=-1) * h.MM_PER_CM
     stage = o["istage"][:n, 0]
     mat = h._first(stage, r.days, MATURITY)
     return {

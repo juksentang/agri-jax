@@ -64,6 +64,7 @@ from agrijax.models.day_dssat486 import (  # noqa: E402
     initial_state,
     ledger_entry,
     replay_processes,
+    site_soil_record,
     trwup_replay_entry,
 )
 from agrijax.models.entries import noop_entry  # noqa: E402
@@ -417,7 +418,13 @@ def _state(t: Treatment) -> dict[str, Any]:
     dl = jnp.asarray(t.dlayr)
     storage0 = float(np.sum(t.sw0 * t.dlayr) + (t.snow0 + t.mulch0) / MM_PER_CM)
     return initial_state(
-        bucket=BucketState.initial(sw0, snow=t.snow0, mulch_wat=t.mulch0, dtype=jnp.float64),
+        bucket=BucketState.initial(
+            sw0,
+            soil_prop=site_soil_record(_site(t), "input"),
+            snow=t.snow0,
+            mulch_wat=t.mulch0,
+            dtype=jnp.float64,
+        ),
         soil_evap=SoilEvapState.initial(sw0, dl, jnp.cumsum(dl), sw0, sw0, jnp.asarray(0.0)),
         crop=CeresMaizeState.initial(t.params, 1),
         rootwu=RootwuState.initial(1, t.nl, jnp.float64),

@@ -842,13 +842,36 @@ def test_aj011_reports_forcing_that_shadows_a_port_field(tmp_path: Path) -> None
     assert lint.main([str(f), "--strict"]) == 0 and lint.main([str(f), "--strict-aj011"]) == 1
 
 
+#: the AJ011 findings of the soil organic matter processes: the soil properties of the day they read
+#: from their forcing (PS1 fields), until they read the port
+SOIL_OM_AJ011: tuple[tuple[str, str, str], ...] = (
+    ("soil_om", "init.py", "soilorg_init reads forcing_t.dlayr"),
+    ("soil_om", "init.py", "soilorg_init reads forcing_t.ds"),
+    ("soil_om", "model.py", "soilorg_rate reads forcing_t.dlayr"),
+    ("soil_om", "model.py", "soilorg_rate reads forcing_t.ll"),
+    ("soil_om", "model.py", "soilorg_rate reads forcing_t.dul"),
+    ("soil_om", "model.py", "soilorg_rate reads forcing_t.sat"),
+)
+#: the same for the soil nitrogen processes
+SOLUTES_AJ011: tuple[tuple[str, str, str], ...] = (
+    ("solutes", "init.py", "soilni_init reads forcing_t.dlayr"),
+    ("solutes", "init.py", "soilni_init reads forcing_t.bd"),
+    ("solutes", "model.py", "soilni_rate reads forcing_t.dul"),
+    ("solutes", "model.py", "soilni_rate reads forcing_t.sat"),
+    ("solutes", "model.py", "soilni_rate reads forcing_t.ll"),
+    ("solutes", "model.py", "soilni_rate reads forcing_t.bd"),
+    ("solutes", "model.py", "soilni_rate reads forcing_t.dlayr"),
+)
+
+
 def test_aj009_to_aj011_on_the_package() -> None:
     """The tree has no AJ009 finding but the numerical-settings registry and the Richards integrator
     registry (``soil_water/integrator.py`` ``INTEGRATORS``; a registry outside core, to move to core
     with the settings registry) and no AJ010; the AJ011 findings are exactly the soil-water
-    processes' root water uptake read from the forcing (known), each pinned by its (directory, file,
-    message) so that a finding in any other file or directory fails: the soil-nitrogen processes
-    read their day soil and canopy from the ports and their KG2PPM from their own state."""
+    processes' root water uptake read from the forcing (known) and the soil properties of the day
+    (PS1, ``iface.soil_prop``) that the soil organic matter and soil nitrogen processes still read
+    from their forcing (moved onto the port with those modules), each pinned by its (directory, file,
+    message) so that a finding in any other file or directory fails."""
     src = Path(lint.__file__).resolve().parents[1]
     found = [f for f in lint.lint_paths([src]) if f.rule in ("AJ009", "AJ010", "AJ011")]
     by_rule = {r: sorted({Path(f.path).name for f in found if f.rule == r}) for r in ("AJ009", "AJ010")}
@@ -861,6 +884,8 @@ def test_aj009_to_aj011_on_the_package() -> None:
     assert aj011 == {
         ("soil_water", "richards.py", "richards_redistribution reads forcing_t.evaporation"),
         ("soil_water", "richards.py", "richards_redistribution reads forcing_t.uptake"),
+        *SOIL_OM_AJ011,
+        *SOLUTES_AJ011,
     }
 
 

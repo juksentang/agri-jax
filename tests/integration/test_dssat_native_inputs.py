@@ -106,7 +106,6 @@ EXACT_SERIES = (
     "srad",
     "tmax_w",
     "tmin_w",
-    "dlayr_end",
 )
 SITE_FIELDS = (
     "dlayr",

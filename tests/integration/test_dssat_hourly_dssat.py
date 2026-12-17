@@ -1,7 +1,7 @@
 """The hourly weather of DSSAT ``HMET`` (``agrijax.forcing.dssat_hourly``) against DSSAT-CSM v4.8.6.0.
 
 * **(a) dump test**: every ``HMET`` call of the runs of the instrumented engine that dump every call
-  (``dumps/tables/cropgro486/cases/HMET/<EXP>_t<NN>.npz``, 17 treatments): the port, fed the dumped daily inputs, gives
+  (``dumps/tables/soil_temp_runs/cases/HMET/<EXP>_t<NN>.npz``, 17 treatments): the port, fed the dumped daily inputs, gives
   the dumped hourly arrays and daily means to REAL*4 rounding (``F32_REL`` and one ulp of the
   variable's scale, as ``test_rootwu_dssat.py``), and its host-side geometry the dumped ``DAYL``,
   ``SNUP``, ``SNDN``, ``ISINB``, ``S0N``;
@@ -39,17 +39,18 @@ from agrijax.io.dssat.native_crop import weather_file_name
 from agrijax.io.dssat.native_management import treatment_levels
 from agrijax.io.dssat.outputs import read_out
 from agrijax.io.dssat.wth import read_wth
+from agrijax.port.data_layout import data_path
 
 pytestmark = pytest.mark.allow_skip(reason="needs the DSSAT reference runs and dumps (cluster)")
 
 #: REAL*4 rounding of the Fortran: a few ulp per operation (test_rootwu_dssat.py:54-55)
 F32_REL = 2e-6
 F32 = np.float32
-TABLES = Path("dumps") / "tables" / "cropgro486"
+TABLES = "dumps/tables/soil_temp_runs"
 #: data layout of the reference runs: the treatment sets, the plain runs' outputs, the experiments
-SETS = Path("c1") / "sets" / "sets.json"
-REF_RUNS = Path("c1") / "ref_n_off"
-EXPERIMENTS = Path("c1") / "exp"
+SETS = "soil_temp_runs/sets.json"
+REF_RUNS = "soil_temp_runs/ref_n_off"
+EXPERIMENTS = "soil_temp_runs/exp"
 #: the key of the replay set (183 treatments) in :data:`SETS`
 REPLAY_SET = "A_R"
 HOURLY = {
@@ -69,14 +70,14 @@ def _close(got: Any, want: Any) -> np.ndarray:
 
 # ------------------------------------------------------------------------------ (a) the dumps
 def _bundles(data_dir: Path) -> list[Path]:
-    d = data_dir / TABLES / "cases" / "HMET"
+    d = data_path(data_dir, TABLES) / "cases" / "HMET"
     return sorted(d.glob("*.npz")) if d.is_dir() else []
 
 
 def test_hmet_dumps(data_dir: Path) -> None:
     files = _bundles(data_dir)
     if not files:
-        pytest.skip(f"no HMET dumps under {data_dir / TABLES}")
+        pytest.skip(f"no HMET dumps under {data_path(data_dir, TABLES)}")
     bad: list[str] = []
     n = 0
     for f in files:
@@ -124,7 +125,7 @@ def _day_length_modified(data_dir: Path, stem: str) -> bool:
     """Whether the FileX environment modifications of treatment ``stem`` (``<EXP>_t<NN>``) change
     the day length (``EDAY``)."""
     exp, t = stem.rsplit("_t", 1)
-    fx = data_dir / EXPERIMENTS / exp / f"{exp}.SBX"
+    fx = data_path(data_dir, EXPERIMENTS) / exp / f"{exp}.SBX"
     if not fx.is_file():
         return False
     level = int(treatment_levels(read_filex(fx), int(t)).get("ME", 0) or 0)
@@ -297,7 +298,7 @@ def _half(series: Any) -> float:
 
 @pytest.fixture(scope="module")
 def sets(data_dir: Path) -> dict[str, Any]:
-    p = data_dir / SETS
+    p = data_path(data_dir, SETS)
     if not p.is_file():
         pytest.skip(f"no treatment sets at {p}")
     return json.loads(p.read_text())
@@ -328,8 +329,8 @@ def _raw_text_columns(path: Path, trno: int, cols: tuple[str, ...]) -> dict[str,
 
 
 def test_printed_daily_temperatures_and_par(data_dir: Path, sets: dict[str, Any]) -> None:
-    ref = data_dir / REF_RUNS
-    exps = data_dir / EXPERIMENTS
+    ref = data_path(data_dir, REF_RUNS)
+    exps = data_path(data_dir, EXPERIMENTS)
     bad: list[str] = []
     n_days = 0
     for key in sets[REPLAY_SET]:

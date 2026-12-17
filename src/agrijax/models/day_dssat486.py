@@ -13,6 +13,7 @@ entry                       process                                           po
 ``weather.daily``           no-op (the weather record is forcing)             --
 ``events.apply``            no-op (irrigation depth is forcing)               --
 ``soil_water.albedo``       ``soil_water/soil_albedo`` (SOILDYN ALBEDO_avg)   PD2 MSALB
+``soil_dyn.som_rate``       no-op (SOILDYN RATE puts its record back)         --
 ``soil_water.rate``         ``soil_water/tipping_bucket.rate`` (WATBAL RATE)  soil flux, snow
 ``pet.priestley_taylor``    ``pet/priestley_taylor:port_soil_albedo``         P5 EO
 ``spam.pse``                ``pet/spam_pse`` (PSE)                            P5 EOS
@@ -21,6 +22,7 @@ entry                       process                                           po
 ``spam.transpiration``      ``pet/spam_trans`` (TRANS)                        P5 EOP, P1 eop
 ``water_supply.<s>.rootwu`` ROOTWU on the day's ``SOILPROP``                  P1 trwup
 ``spam.xtract``             ``soil_water/xtract`` (EP, XTRACT)                P4 uptake, PD1 EP
+``soil_dyn.integr``         the day's SOILPROP (:mod:`~agrijax.processes.soil_dyn.replay`)  PS1
 ``soil_water.integrate``    ``soil_water/tipping_bucket.integrate``           P7
 ``crops.<s>.layers_in``     :func:`layers_in_entry` (identity)                P1 sw, P9 swe
 ``crops.<s>.phenology``..   CERES-Maize, faithful growth (N off)              P2
@@ -49,12 +51,15 @@ its lags and the contract checks are the same for every implementation.
 **What is still a replay (labelled).** Inputs that no module of the day produces, all of them
 forcing, never state: the residue record of the soil organic matter module (``MULCHMASS``,
 ``MULCHCOVER``, ``NEWMULCH``, ``MUL_WATFAC``, ``MULCH_AM``, ``MUL_EXTFAC``: non-zero in 9 of the
-72 reference runs), the daily soil properties of ``SOILDYN``'s organic-matter update
-(:attr:`BucketForcing.soil <agrijax.processes.soil_water.bucket.BucketForcing.soil>`, only for the
-runs whose ``DLAYR``, ``DS``, ``DUL`` or ``LL`` change; the bucket, the soil evaporation, the albedo,
-``XTRACT`` and ROOTWU read them, CERES reads the static soil) and the weather's hourly mean
-``TAVG`` of ``HMET``. The harness of ``tests/integration/test_day_dssat486_free.py`` reports the
-effect of each.
+72 reference runs), the daily soil properties of ``SOILDYN``'s organic-matter update (only the
+runs whose ``DLAYR``, ``DS``, ``DUL`` or ``LL`` change: the slot's daily series that
+``soil_dyn.integr`` writes into the record PS1, ``iface.soil_prop``, once a day; the bucket and the
+ledger read PS1; the soil evaporation, the albedo, ``XTRACT`` and ROOTWU read the same values of
+the day before from the forcing row :attr:`BucketForcing.soil
+<agrijax.processes.soil_water.bucket.BucketForcing.soil>`; CERES reads the static soil) and the
+weather's hourly mean ``TAVG`` of ``HMET``. The harness of
+``tests/integration/test_day_dssat486_free.py`` reports the effect of each. A day without the
+slot's series in its forcing (``forcing["soil_dyn"]``) keeps the record of its morning state.
 
 **Soil values (a labelled convention).** DSSAT holds every soil property and the water content in
 REAL*4, and its threshold tests are exact comparisons in REAL*4: a layer that ``XTRACT`` dried to
@@ -68,7 +73,9 @@ and the free run measures the reverse mix (``tests/integration/test_day_dssat486
 
 Global state (paths from the contract)::
 
-    soil_water          BucketState (sw, theta P7, snow, mulch_wat, flux, sink_in P4, evap_layers)
+    soil_water          BucketState (sw, theta P7, snow, mulch_wat, flux, sink_in P4, evap_layers,
+                        dlayr_yest)
+    soil_dyn            SoilDynState (the slot's own BD, DLAYR, SAT)   iface.soil_prop  PS1
     surface.soil_evap   SoilEvapState (the SOILEV store and SPAM's EOS_SOIL, EM, ES ...)
     surface.xtract      XtractState (TRWU)            surface.{albedo, pt, pse, trans}  port-only
     iface.pet           PETFluxes P5                  iface.evaporation   EvaporationRecord PD1
@@ -82,8 +89,10 @@ Global params (:func:`day_params`): ``crop``, ``rootwu``, ``soil`` (BucketParams
 (SoilEvapParams), ``spam`` (SpamParams), ``pt`` (PTAlbedoParams), ``albedo``, ``xtract``. Global
 forcing: ``crop`` (CeresForcing, the weather; the ``snow``, ``sw``, ``eop``, ``trwup`` of a
 :class:`~agrijax.processes.crop.ceres_maize.CeresReplayForcing` are not read), ``soil``
-(BucketForcing), ``spam`` (``{"weather": SpamWeather, "mulch_am", "mulch_extfac"}``) and, for the
-replay configuration only (:func:`replay_processes`), ``replay``.
+(BucketForcing), ``spam`` (``{"weather": SpamWeather, "mulch_am", "mulch_extfac"}``), optionally
+``soil_dyn`` (the slot's daily series :class:`~agrijax.processes.soil_dyn.SoilPropSeries`; every
+builder-made run has it) and, for the replay configuration only (:func:`replay_processes`),
+``replay``.
 
 Source: DSSAT-CSM v4.8.6.0 CSM_Main/LAND.for (RATE lines 288-352, INTEGR 355-410), Soil/SOIL.for,
 SPAM/SPAM.for (RATE 248-455), Soil/SoilWater/WATBAL.for (RATE 276-459, INTEGR 465-533),
@@ -141,6 +150,7 @@ from agrijax.processes.pet.spam_dssat import (
     spam_potential_transpiration,
     spam_priestley_taylor,
 )
+from agrijax.processes.soil_dyn import replay_state, soil_dyn_replay_entry, soil_record
 from agrijax.processes.soil_water.bucket import (
     BucketParams,
     BucketSoil,
@@ -200,6 +210,7 @@ __all__ = [
     "mulch_evap_entry",
     "replay_processes",
     "resolve_soil_evaporation",
+    "site_soil_record",
     "smoothed_crop_processes",
     "soil_evaporation_entry",
     "soil_evaporation_gate_problems",
@@ -287,8 +298,10 @@ class DssatSite:
     """The static soil and switches of one DSSAT run (host-side NumPy, before :func:`day_params`):
     the ``SOILPROP`` layers (``NLAYR`` real layers, then padding with ``dlayr = 0``), the surface
     values ``SALB``, ``U`` (``SLU1``), ``CN``, ``SWCON``, the simulation options ``MESEV`` (``R`` or
-    ``S``) and ``MEINF`` (mulch on for ``R``, ``S``, ``M``), the water table depth ``ActWTD`` and the
-    plastic-mulch fraction."""
+    ``S``) and ``MEINF`` (mulch on for ``R``, ``S``, ``M``), the water table depth ``ActWTD``, the
+    plastic-mulch fraction and the bulk density ``BD`` and organic carbon ``OC`` of the layers (the
+    builders read both from the soil file, :func:`agrijax.sites.dssat_soil_props.soil_bd_oc`; ``None``
+    only for a site made by hand without them, whose record PS1 then holds 0 there)."""
 
     dlayr: np.ndarray
     ds: np.ndarray
@@ -304,6 +317,8 @@ class DssatSite:
     meinf: str = "S"
     actwtd: float = 1000.0
     pmfraction: float = 0.0
+    bd: np.ndarray | None = None
+    oc: np.ndarray | None = None
 
     @property
     def mulch_on(self) -> bool:
@@ -320,6 +335,32 @@ def _soil(site: DssatSite, convention: str) -> BucketSoil:
         dul=v(site.dul),
         sat=v(site.sat),
         swcn=v(site.swcn),
+        cn=v(site.cn),
+        swcon=v(site.swcon),
+    )
+
+
+def site_soil_record(site: DssatSite, soil_values: str = "real4") -> Any:
+    """The record PS1 of the static soil of ``site`` (:class:`~agrijax.iface.soil_prop.SoilProperties`,
+    the baseline of ``SOILDYN`` SEASINIT): every field under the soil-value convention
+    ``soil_values`` (:func:`dssat_soil_values`, the values :func:`day_params` gives the bucket),
+    ``BD`` and ``OC`` of the site (0 where it has none) and the formed ``KG2PPM`` and ``POROS``
+    (:func:`~agrijax.processes.soil_dyn.soil_record`). The season's first record of a run whose soil
+    the day keeps constant, and of a day without a daily series.
+
+    Source: DSSAT-CSM v4.8.6.0 Soil/SoilUtilities/SOILDYN.for:974-1014 (SEASINIT, BSD-3).
+    """
+    v = lambda x: jnp.asarray(dssat_soil_values(x, soil_values))  # noqa: E731
+    zero = np.zeros(np.shape(site.dlayr))
+    return soil_record(
+        dlayr=v(site.dlayr),
+        ds=v(site.ds),
+        ll=v(site.ll),
+        dul=v(site.dul),
+        sat=v(site.sat),
+        swcn=v(site.swcn),
+        bd=v(zero if site.bd is None else site.bd),
+        oc=v(zero if site.oc is None else site.oc),
         cn=v(site.cn),
         swcon=v(site.swcon),
     )
@@ -518,7 +559,8 @@ def soil_evaporation_problems(proc: Process) -> list[str]:
     (:class:`SoilEvapState`); reads inside what the entry gives (:data:`SOIL_EVAPORATION_INPUTS`,
     :data:`SOIL_EVAPORATION_UPSTREAM`, :data:`SOIL_EVAPORATION_STORE`: no port, P5 is the mulch
     entry's); writes covering :data:`SOIL_EVAPORATION_REQUIRED` and inside the outputs and the store
-    (the bucket owns the soil water and the soil properties); :data:`SOIL_EVAPORATION_LAYERED` all
+    (the bucket owns the soil water, the soil-dynamics slot the soil properties);
+    :data:`SOIL_EVAPORATION_LAYERED` all
     written or none.
     """
     out: list[str] = []
@@ -560,7 +602,8 @@ def soil_evaporation_problems(proc: Process) -> list[str]:
         elif path.split(".", 1)[0] not in writable:
             out.append(
                 f"{proc.name} writes {path!r}: not an output of the soil evaporation {writable} (the bucket "
-                "owns the soil water and the soil properties, the mulch entry EOS_SOIL and EM)"
+                "owns the soil water, the soil-dynamics slot the soil properties, the mulch entry "
+                "EOS_SOIL and EM)"
             )
     written = _whole_writes(proc)
     missing = [n for n in SOIL_EVAPORATION_REQUIRED if n not in written]
@@ -967,13 +1010,13 @@ def trwup_replay_entry(slot: str = SLOT) -> Process:
 
 # ------------------------------------------------------------------------ ledger
 def soil_storage(state: Any, params: Any, forcing_t: Any) -> Array:
-    """Water held by the soil [cm]: ``sum(SW DLAYR)`` on the day's end thickness + (snow + mulch
-    water) / 10.
+    """Water held by the soil [cm]: ``sum(SW DLAYR)`` on the day's end thickness (PS1 ``dlayr``,
+    after ``SOILDYN`` INTEGR) + (snow + mulch water) / 10.
 
-    Source: DSSAT-CSM v4.8.6.0 Soil/SoilWater/WBAL.for (daily balance: TSW, SNOW, MULCHWAT).
+    Source: DSSAT-CSM v4.8.6.0 Soil/SoilWater/WBAL.for (daily balance: TSW, SNOW, MULCHWAT);
+    Soil/SoilWater/WATBAL.for:605-620 (SUMSW on the day's DLAYR).
     """
-    f = forcing_t["soil"]
-    dl = _day_soil(params, forcing_t).dlayr if f.dlayr_end is None else f.dlayr_end
+    dl = get_path(state, "iface.soil_prop.dlayr")
     b = get_path(state, "soil_water")
     return jnp.sum(b.sw * dl, axis=-1) + (b.snow + b.mulch_wat) * CM_PER_MM
 
@@ -1044,6 +1087,7 @@ def ledger_entry(*, atol: float | None = None, rtol: float | None = None) -> Pro
             "soil_water.evap_layers",
             "soil_water.sink_in.uptake",
             _EV,
+            "iface.soil_prop.dlayr",
         ),
         atol=atol,
         rtol=rtol,
@@ -1096,8 +1140,20 @@ def day_processes(
             forcing="soil",
             name="soil_water.albedo",
         ),
+        # SOILDYN RATE puts back the record it read (SOILDYN.for:1187): PS1 is written once a day, at
+        # soil_dyn.integr; the organic-matter block (soil_dyn/som_rate) runs in a computed day only
+        "soil_dyn.som_rate": noop_entry(
+            "soil_dyn.som_rate",
+            why="SOILDYN RATE of a replayed or constant day: the record it read is put back "
+            "(Soil/SoilUtilities/SOILDYN.for:1187); the record of the day is written at soil_dyn.integr",
+        ),
         "soil_water.rate": bind(
-            bucket_rate, own="soil_water", params="soil", forcing="soil", name="soil_water.rate"
+            bucket_rate,
+            own="soil_water",
+            ports={"soil_prop": "iface.soil_prop"},
+            params="soil",
+            forcing="soil",
+            name="soil_water.rate",
         ),
         "pet.priestley_taylor": bind(
             spam_priestley_taylor,
@@ -1143,10 +1199,11 @@ def day_processes(
             forcing="soil",
             name="spam.xtract",
         ),
+        "soil_dyn.integr": soil_dyn_replay_entry("soil_dyn.integr"),
         "soil_water.integrate": bind(
             bucket_integrate,
             own="soil_water",
-            ports={"pet": _EV},
+            ports={"pet": _EV, "soil_prop": "iface.soil_prop"},
             params="soil",
             forcing="soil",
             name="soil_water.integrate",
@@ -1199,7 +1256,7 @@ def replay_processes(slot: str = SLOT) -> dict[str, Process]:
         "soil_water.rate": replay_entry(
             "soil_water.rate",
             {**flux, "soil_water.snow": "replay.soil.snow"},
-            stands_in_reads=("soil_water.sw", "soil_water.snow", "soil_water.mulch_wat"),
+            stands_in_reads=("soil_water.sw", "soil_water.snow", "soil_water.mulch_wat", "iface.soil_prop"),
         ),
         "pet.priestley_taylor": replay_entry(
             "pet.priestley_taylor",
@@ -1240,7 +1297,13 @@ def replay_processes(slot: str = SLOT) -> dict[str, Process]:
                 "soil_water.theta": "replay.soil.sw",
                 "soil_water.mulch_wat": "replay.soil.mulch_wat",
             },
-            stands_in_reads=("soil_water.sw", "soil_water.flux", "soil_water.sink_in.uptake", _EV),
+            stands_in_reads=(
+                "soil_water.sw",
+                "soil_water.flux",
+                "soil_water.sink_in.uptake",
+                _EV,
+                "iface.soil_prop.dlayr",
+            ),
         ),
         f"crops.{slot}.canopy": replay_entry(
             f"crops.{slot}.canopy", {canopy: "replay.canopy"}, stands_in_reads=(f"{p['crop']}.growth",)
@@ -1259,7 +1322,9 @@ def initial_state(
     records: Mapping[str, Any] | None = None,
     slot: str = SLOT,
 ) -> dict[str, Any]:
-    """The global morning state: the bucket (``BucketState.initial``), the SPAM store
+    """The global morning state: the bucket (``BucketState.initial`` with the season's first soil
+    record ``soil_prop``, which becomes PS1 ``iface.soil_prop`` and the slot's morning state
+    ``soil_dyn``, :func:`~agrijax.processes.soil_dyn.replay_state`), the SPAM store
     (``SoilEvapState.initial``: the ``SOILEV`` store from the initial top layer), the crop and ROOTWU
     states (their own subtrees; ``crop``'s bound ports are replaced), the interface records
     (``records``: ``{"crop_water", "root", "canopy", "pet", "evaporation", "soil_albedo", "snow"}``,
@@ -1267,6 +1332,11 @@ def initial_state(
     the albedo at ``salb``) and the ledger
     starting at ``storage0`` [cm]."""
     p = _p(slot)
+    if bucket.soil_prop is None:
+        raise ValueError(
+            "the bucket state carries no soil record: BucketState.initial(sw, soil_prop=...) with the "
+            "season's first SOILPROP (site_soil_record of the site, or soil_dyn.soil_record)"
+        )
     sw = jnp.asarray(bucket.sw)
     dt = sw.dtype
     n_crop = int(crop.growth.lai.shape[-1])
@@ -1293,6 +1363,8 @@ def initial_state(
     return compose(
         {
             "soil_water": detach(bucket),
+            "soil_dyn": detach(replay_state(bucket.soil_prop)),
+            "iface.soil_prop": bucket.soil_prop,
             _EVAP: detach(soil_evap),
             "surface.xtract": XtractState(trwu=jnp.zeros((), dt)),
             "surface.albedo": SoilAlbedoState(),
@@ -1315,7 +1387,7 @@ def day_outputs(slot: str = SLOT) -> Any:
     (:func:`~agrijax.processes.crop.ceres_maize.plantgro_outputs`), the crop water record (``sw``,
     ``eop``, ``trwup``), the canopy SPAM reads next (P6), the crop's snow (P9 ``swe``), the soil water
     and its day's fluxes, the potential (P5) and actual (PD1) evaporation and transpiration [mm d-1],
-    ``MSALB`` and the ledger storage and daily residual."""
+    ``MSALB``, the ledger storage and daily residual and the day's layer thickness (PS1 ``dlayr``)."""
     p = _p(slot)
 
     def outputs(state: Any, params: Any, forcing_t: Any) -> dict[str, Any]:
@@ -1347,6 +1419,7 @@ def day_outputs(slot: str = SLOT) -> Any:
             msalb=get_path(state, _ALB).msalb,
             storage=led.storage,
             residual=led.residual,
+            soil_dlayr=get_path(state, "iface.soil_prop.dlayr"),
         )
         return out
 

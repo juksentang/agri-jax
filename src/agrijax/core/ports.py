@@ -77,6 +77,7 @@ RESERVED_NAMESPACES: tuple[str, ...] = (
     "soil_heat",
     "solutes",
     "soil_om",
+    "soil_dyn",
     "drainage",
     "erosion",
     "phosphorus",

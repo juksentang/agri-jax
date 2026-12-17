@@ -14,6 +14,7 @@ from agrijax.core.day import PhasedWrite
 
 from ..crop import CanopyRecord, CropWaterIn
 from ..soil import SinkInputs
+from ..soil_prop import SoilProperties
 from ..surface import EvaporationRecord, PETFluxes, SnowOut, SoilAlbedo
 from .rzwqm_day import ENTRY_STATUS
 from .spec import AllowedLag, PortSpec, _f
@@ -43,8 +44,9 @@ class RefDayEntry:
     real process, ``source`` the reference call site (``file:line``). A ``replay`` row is stood in
     for by a replay of a reference run until the owner's process replaces it.
 
-    The owner tags are plain labels: ``io`` (the input readers), ``tipping_bucket`` (the tipping-bucket
-    soil water), ``soil_evaporation`` (the soil-evaporation modules), ``root_water_uptake`` (ROOTWU),
+    The owner tags are plain labels: ``io`` (the input readers), ``soil_dyn`` (the daily soil
+    properties, ``SOILDYN``), ``tipping_bucket`` (the tipping-bucket soil water),
+    ``soil_evaporation`` (the soil-evaporation modules), ``root_water_uptake`` (ROOTWU),
     ``ceres_maize`` (the CERES-Maize crop) and ``day_adapters`` (the day's own adapters and the
     processes no other module owns; a replay row must name the module that will replace it, so it
     cannot be ``day_adapters``).
@@ -117,8 +119,22 @@ DSSAT_DAY_TABLE: tuple[RefDayEntry, ...] = (
         "day_adapters",
         f"{_LAND}:311 (SOIL RATE) -> Soil/SOIL.for:127 (SOILDYN) -> {_SD}:1053 (ALBEDO_avg)",
         "MSALB from the start-of-day SW(1), DUL(1), SALB and the mulch cover; the other daily SOILPROP "
-        "changes of SOILDYN (SOM-driven DLAYR, DS, DUL, LL in 16 of 72 reference runs) are a labelled "
-        "replay in the soil forcing (BucketForcing.soil), limited to those runs",
+        "changes of SOILDYN (SOM-driven DLAYR, DS, DUL, LL in 16 of 72 reference runs) are the record "
+        "PS1 of row D9a, and the same RATE-phase values in the soil forcing (BucketForcing.soil) for "
+        "the readers that do not read PS1 yet",
+    ),
+    RefDayEntry(
+        "D3b",
+        "rate",
+        "soil_dyn.som_rate",
+        "",
+        (),
+        "none",
+        "soil_dyn",
+        f"{_LAND}:311 (SOIL RATE) -> Soil/SOIL.for:127 (SOILDYN) -> {_SD}:1056-1160",
+        "a no-op entry in a replayed or constant day: PS1 is written once a day, at D9a (RATE puts back "
+        f"the record it read, {_SD}:1187); a computed day runs the organic-matter block of SOILDYN RATE "
+        "here, soil_dyn/som_rate@dssat-4.8.6.0:faithful (the pending soil properties)",
     ),
     RefDayEntry(
         "D3",
@@ -129,7 +145,8 @@ DSSAT_DAY_TABLE: tuple[RefDayEntry, ...] = (
         "registered",
         "tipping_bucket",
         f"{_LAND}:311 (SOIL RATE) -> {_WB}:276-459",
-        "snow, mulch interception, RNOFF, INFIL / SATFLO, UP_FLOW; state soil_water (flux incl. WINF, snow)",
+        "snow, mulch interception, RNOFF, INFIL / SATFLO, UP_FLOW on the record PS1 of the day before; "
+        "state soil_water (flux incl. WINF, snow, the thickness of the rates DLAYR_YEST)",
     ),
     RefDayEntry(
         "D4",
@@ -217,6 +234,21 @@ DSSAT_DAY_TABLE: tuple[RefDayEntry, ...] = (
         "and PD1 transpiration (the actual EP)",
     ),
     RefDayEntry(
+        "D9a",
+        "integr",
+        "soil_dyn.integr",
+        "",
+        ("PS1",),
+        "adapter",
+        "soil_dyn",
+        f"{_LAND}:359 (SOIL INTEGR) -> Soil/SOIL.for:127 (SOILDYN) -> {_SD}:1200-1411",
+        "writes PS1, the day's SOILPROP, once a day: in a replayed or constant day the slot's daily "
+        "series at the INTEGR exit (the reference run's tables, or the static soil tiled; KG2PPM and "
+        "POROS formed from it), or the morning record handed on where the forcing has no series "
+        "(processes.soil_dyn.replay, an unregistered adapter); a computed day runs "
+        "soil_dyn/integr@dssat-4.8.6.0:faithful here",
+    ),
+    RefDayEntry(
         "D9",
         "integr",
         "soil_water.integrate",
@@ -225,8 +257,9 @@ DSSAT_DAY_TABLE: tuple[RefDayEntry, ...] = (
         "registered",
         "tipping_bucket",
         f"{_LAND}:359 (SOIL INTEGR) -> {_WB}:465-533",
-        "SW from the rates, ES from layer 1 (PD1) and the uptake (P4), rounded to 1e-6; state "
-        "soil_water (sw, theta)",
+        "SW from the rates, ES from layer 1 (PD1) and the uptake (P4), rounded to 1e-6, on the "
+        "thickness of the rates (DLAYR_YEST) and the day's DLAYR (PS1, after D9a); state soil_water "
+        "(sw, theta)",
     ),
     RefDayEntry(
         "D10",
@@ -320,9 +353,14 @@ DSSAT_DAY_TABLE: tuple[RefDayEntry, ...] = (
 _XHLAI = "PLANT's XHLAI / XLAI of the previous INTEGR call (LAND.for:325-333 before 386)"
 _SW0 = "SW before the day's SOIL INTEGR (LAND.for:311-352 before 359)"
 _MW0 = "MULCHWAT before the day's MULCHWATER INTEGR (WATBAL.for:362-365 RATE, 510-515 INTEGR)"
+_SP0 = (
+    "SOILPROP before the day's SOILDYN INTEGR (Soil/SOIL.for:126-130: SOILDYN first in every phase; "
+    f"{_SD}:1187 RATE puts back the record it read, :1399-1411 INTEGR writes it)"
+)
 
 #: the lags the DSSAT-CSM day allows (``{slot}`` form); :func:`dssat_allowed_lags` makes the Lag table
 DSSAT_DAY_LAGS: tuple[RefLag, ...] = (
+    RefLag("soil_water.rate", "iface.soil_prop", f"{_WB}:139-148 WATBAL RATE copies SOILPROP: {_SP0}"),
     RefLag("pet.priestley_taylor", "iface.canopy.{slot}", f"{_SPAM}:300 PET reads XHLAI: {_XHLAI}"),
     RefLag("spam.pse", "iface.canopy.{slot}", f"{_SPAM}:314 PSE reads XLAI: {_XHLAI}"),
     RefLag(
@@ -464,6 +502,34 @@ DSSAT_PORTS: dict[str, PortSpec] = {
                 AllowedLag("spam.soil_evaporation", "", f"{_SPAM}:364 SOILEV reads SW: {_SW0}"),
                 AllowedLag("spam.xtract", "", f"{_SPAM}:435 XTRACT reads SW: {_SW0}"),
             ),
+        ),
+        PortSpec(
+            id="PS1",
+            path="iface.soil_prop",
+            record=SoilProperties,
+            fields=(
+                ("dlayr", _f("cm", "n_layer", grid="dssat_layers")),
+                ("ds", _f("cm", "n_layer", grid="dssat_layers")),
+                ("ll", _f("cm3 cm-3", "n_layer", grid="dssat_layers")),
+                ("dul", _f("cm3 cm-3", "n_layer", grid="dssat_layers")),
+                ("sat", _f("cm3 cm-3", "n_layer", grid="dssat_layers")),
+                ("swcn", _f("cm h-1", "n_layer", grid="dssat_layers")),
+                ("bd", _f("g cm-3", "n_layer", grid="dssat_layers")),
+                ("kg2ppm", _f("mg kg-1 ha kg-1", "n_layer", grid="dssat_layers")),
+                ("oc", _f("%", "n_layer", grid="dssat_layers")),
+                ("poros", _f("cm3 cm-3", "n_layer", grid="dssat_layers")),
+                ("cn", _f("-")),
+                ("swcon", _f("d-1")),
+            ),
+            producers=("soil_dyn.integr",),
+            # WATBAL RATE reads the record of the day before; WATBAL INTEGR and the ledger the day's
+            consumers=("soil_water.rate", "soil_water.integrate (dlayr)", "ledger.close (dlayr)"),
+            time="mixed",
+            default="the record of the season start: the first row of a replayed run's tables, else the "
+            "static soil (soil_dyn.soil_record of the baseline); handed on unchanged in a day without a "
+            "daily series",
+            lags=(AllowedLag("soil_water.rate", "", f"{_WB}:139-148 WATBAL RATE copies SOILPROP: {_SP0}"),),
+            writers=(("soil_dyn.integr", ()),),
         ),
         PortSpec(
             id="PD1",

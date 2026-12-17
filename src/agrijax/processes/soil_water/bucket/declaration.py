@@ -40,7 +40,8 @@ MODULE = ModuleDeclaration(
         "unsaturated upward flow (UP_FLOW; off with the SALUS evaporation MESEV = 'S')",
         "integration on yesterday's layer thickness, rounding to 1e-6 (WATBAL INTEGR)",
         "Ritchie (layer 1) and SALUS (per layer) soil evaporation removal",
-        "daily soil properties replayed from SOILDYN (organic-matter changes of DLAYR, DS, LL, DUL)",
+        "daily soil properties from the record PS1 (SOILDYN's SOILPROP: the organic-matter changes of "
+        "DLAYR, DS, LL, DUL), the thickness of the day's rates kept for INTEGR (DLAYR_YEST)",
     ),
     not_supported=(
         "puddled or bunded (flooded) fields: FLOOD, PUDPERC (rice)",
@@ -49,7 +50,7 @@ MODULE = ModuleDeclaration(
         "tillage mixing of the water content (SoilMixing, SWDELTL)",
         "the zonal energy balance (MEEVP = 'Z', ETPHOT): WATBAL INTEGR's MEEVP = 'Z' branch is not ported",
         "the soil evaporation and root extraction themselves (SPAM: SOILEV, ESR_SoilEvap, XTRACT) - inputs",
-        "the daily soil-property changes themselves (SOILDYN, soil organic matter) - replayed inputs",
+        "the daily soil-property changes themselves (SOILDYN, soil organic matter) - the input port PS1",
     ),
     parameters=(
         ParameterDecl("soil.dlayr", "cm", "SLB (layer bottoms)", "layer thickness"),
@@ -67,6 +68,11 @@ MODULE = ModuleDeclaration(
     ),
     ports_in=(
         (
+            "PS1",
+            "iface.soil_prop: the soil properties of the day (required): RATE reads the record of the day "
+            "before (DLAYR, DS, LL, DUL, SAT, SWCN, CN, SWCON), INTEGR the day's DLAYR",
+        ),
+        (
             "P5",
             "iface.pet: soil_evaporation (ES, the actual amount, taken from the reference when the "
             "bucket_evap processes do not compute it) and residue_evaporation (EM)",
@@ -82,7 +88,6 @@ MODULE = ModuleDeclaration(
         ("tmax", "degC, WEATHER%TMAX"),
         ("irrigation", "mm d-1, IRRAMT"),
         ("mulch", "residue record (MULCHMASS, MULCHCOVER, NEWMULCH, MUL_WATFAC), optional"),
-        ("soil, dlayr_end", "SOILDYN replay of SOILPROP at RATE and DLAYR at INTEGR, optional"),
     ),
     ledger=(
         LedgerDuty(

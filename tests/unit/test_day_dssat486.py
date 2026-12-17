@@ -2,7 +2,7 @@
 
 * The day is :data:`agrijax.iface.contract.DSSAT_DAY_TABLE` in ``CSM_Main/LAND.for`` order, with the
   DSSAT day's ports (:data:`~agrijax.iface.contract.DSSAT_PORTS`), and compiles with ``check=True``
-  and ``exact_lags=True``: every one of the nine allowed lags (:data:`~agrijax.iface.contract.
+  and ``exact_lags=True``: every one of the ten allowed lags (:data:`~agrijax.iface.contract.
   DSSAT_DAY_LAGS`) is used, by the free day (MESEV R and S) and by the replay configuration.
   Removing a lag makes :meth:`Day.check` fail.
 * The free day replays nothing of the soil water, the evaporation or the uptake.
@@ -58,6 +58,7 @@ from agrijax.models.day_dssat486 import (
     layers_in_entry,
     replay_processes,
     resolve_soil_evaporation,
+    site_soil_record,
     soil_evaporation_gate_problems,
     soil_evaporation_params_problems,
     soil_evaporation_problems,
@@ -78,6 +79,7 @@ from agrijax.testing.conformance._builtin import crop as crop_case
 from agrijax.testing.conformance._builtin import day_dssat486 as layers_in_case
 
 USED = {
+    ("soil_water.rate", "iface.soil_prop"),
     ("pet.priestley_taylor", "iface.canopy.maize"),
     ("spam.pse", "iface.canopy.maize"),
     ("spam.mulch_evap", "soil_water.mulch_wat"),
@@ -110,8 +112,8 @@ def _covered(report, day) -> set[tuple[str, str]]:
 
 def test_table_is_consistent() -> None:
     assert dssat_day_problems() == []
-    assert len(DSSAT_DAY_LAGS) == len(USED) == 9
-    assert set(DSSAT_PORTS) == {"P1", "P4", "P5", "P6", "P7", "P9"} | {f"PD{i}" for i in range(1, 8)}
+    assert len(DSSAT_DAY_LAGS) == len(USED) == 10
+    assert set(DSSAT_PORTS) == {"P1", "P4", "P5", "P6", "P7", "P9", "PS1"} | {f"PD{i}" for i in range(1, 8)}
     assert dssat_port_spec("P2").path == "iface.root.{slot}"  # unchanged ports come from PORTS
     # potential rates in P5, actual ones in PD1
     assert {n for n, _ in DSSAT_PORTS["P5"].fields} == {
@@ -132,7 +134,10 @@ def test_day_follows_land_for() -> None:
     integr = next(p for p in day.phases if p.name == "integr").entries
     # LAND.for RATE: SOIL (SOILDYN, then WATBAL), then SPAM (PET, PSE, MULCH_EVAP, SOILEV, TRANS,
     # ROOTWU, EP / XTRACT)
-    assert rate[:2] == ("soil_water.albedo", "soil_water.rate") and rate[-1] == "spam.xtract"
+    assert (
+        rate[:3] == ("soil_water.albedo", "soil_dyn.som_rate", "soil_water.rate")
+        and rate[-1] == "spam.xtract"
+    )
     spam = [e for e in rate if e.startswith(("pet.", "spam."))]
     assert spam == [
         "pet.priestley_taylor",
@@ -142,8 +147,8 @@ def test_day_follows_land_for() -> None:
         "spam.transpiration",
         "spam.xtract",
     ]
-    assert integr[:2] == ("soil_water.integrate", "crops.maize.layers_in")
-    assert integr[2:7] == tuple(
+    assert integr[:3] == ("soil_dyn.integr", "soil_water.integrate", "crops.maize.layers_in")
+    assert integr[3:8] == tuple(
         f"crops.maize.{n}" for n in ("phenology", "stress", "growth", "roots", "publish")
     )
     assert integr[-1] == "crops.maize.canopy" and day.entries[-1] == "ledger.close"
@@ -269,7 +274,7 @@ def _free_inputs(
     soil = params["soil"].soil
     sw0 = soil.ll + 0.7 * (soil.dul - soil.ll)
     state = initial_state(
-        bucket=BucketState.initial(sw0, dtype=dtype),
+        bucket=BucketState.initial(sw0, soil_prop=site_soil_record(_site(mesev), soil_values), dtype=dtype),
         soil_evap=SoilEvapState.initial(sw0, soil.dlayr, soil.ds, soil.dul, soil.ll, params["evap"].u),
         crop=CeresMaizeState.initial(params["crop"], 1),
         rootwu=RootwuState.initial(1, int(sw0.shape[-1]), dtype),

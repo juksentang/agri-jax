@@ -837,19 +837,26 @@ class DaySimulator:
             return p, s, fsoil, keep
 
         def patch_forcing(f_t: Any, fsoil: Any, keep: Any) -> Any:
-            """The day's forcing with the written soil quantities (a kept one stays the forcing's)."""
+            """The day's forcing with the written soil quantities in the bucket forcing's row and the
+            soil-dynamics slot's daily series (a kept one stays the forcing's)."""
+
+            def patched(rec: Any) -> Any:
+                repl = {}
+                for k in FORCING_SOIL_VALUES:
+                    if k not in plan.soil:
+                        continue
+                    cur = getattr(rec, k)
+                    kp = keep[k].reshape(keep[k].shape + (1,) * (cur.ndim - 1))
+                    repl[k] = jnp.where(kp, cur, jnp.broadcast_to(fsoil[k], cur.shape).astype(cur.dtype))
+                return rec.replace(**repl)
+
+            out = dict(f_t)
             bf = f_t["soil"]
-            if bf.soil is None:
-                return f_t
-            fs = bf.soil
-            repl = {}
-            for k in FORCING_SOIL_VALUES:
-                if k not in plan.soil:
-                    continue
-                cur = getattr(fs, k)
-                kp = keep[k].reshape(keep[k].shape + (1,) * (cur.ndim - 1))
-                repl[k] = jnp.where(kp, cur, jnp.broadcast_to(fsoil[k], cur.shape).astype(cur.dtype))
-            return {**f_t, "soil": bf.replace(soil=fs.replace(**repl))}
+            if bf.soil is not None:
+                out["soil"] = bf.replace(soil=patched(bf.soil))
+            if f_t.get("soil_dyn") is not None:
+                out["soil_dyn"] = patched(f_t["soil_dyn"])
+            return out
 
         def sim(inputs: Any, tab: Any, theta: Any, tid: Any, *extra: Any) -> Any:
             params_tr, forcing_tr, state_tr = inputs

@@ -320,12 +320,16 @@ _FORCING_SOIL = ("dlayr", "ds", "ll", "dul", "sat", "swcn", "cn", "swcon")
 
 def _check_static_forcing(forcing: Mapping[str, Any], layers: SoilLayerMap) -> None:
     """Host-side: refuse a forcing whose daily soil changes over the days (a ``SOILDYN`` replay)
-    although the map says the soil is static; traced leaves are not checked."""
+    although the map says the soil is static: the bucket forcing's RATE-phase row and the
+    soil-dynamics slot's daily series (``forcing["soil_dyn"]``, the record at the INTEGR exit, its
+    ``dlayr`` the day's end thickness); traced leaves are not checked."""
     import jax
 
     bf = forcing["soil"]
     leaves = [(f"soil.{k}", getattr(bf.soil, k, None)) for k in _FORCING_SOIL] if bf.soil is not None else []
-    leaves.append(("dlayr_end", getattr(bf, "dlayr_end", None)))
+    sd = forcing.get("soil_dyn")
+    if sd is not None:
+        leaves.extend((f"soil_dyn.{k}", getattr(sd, k, None)) for k in _FORCING_SOIL)
     for name, leaf in leaves:
         if leaf is None:
             continue
@@ -430,8 +434,12 @@ def write_soil(
     ``expand`` maps soil-file layer values ``[..., n_sol]`` onto the model layers (e.g.
     :meth:`SoilLayerMap.expand`, or the same gather with traced indices); ``sw_input`` is the initial
     water before ``SOILDYN``'s limits and ``sw_missing`` where the FileX gives none (``DUL`` is taken
-    there); both may be traced. The third value maps :data:`FORCING_SOIL_VALUES` to the new model-layer
-    values the bucket forcing must carry (:func:`write_soil_forcing`).
+    there); both may be traced. The written quantities go into the parameters, the morning state built
+    from them and the season's first soil record PS1 (``iface.soil_prop`` of ``state0``, with ``POROS``
+    formed again by :func:`agrijax.processes.soil_dyn.porosity`, and the soil-dynamics slot's own
+    ``SAT`` and pending ``DUL``, ``LL``). The third value maps :data:`FORCING_SOIL_VALUES` to the new
+    model-layer values the daily forcing must carry, the bucket forcing's row and the slot's daily
+    series (:func:`write_soil_forcing`).
 
     ``keep``: ``{quantity: bool}`` (traced allowed); where true, that quantity keeps its current value
     in every copy although it is in ``soil``, and when ``LL``, ``DUL``, ``SAT`` and ``U`` all keep
@@ -443,6 +451,7 @@ def write_soil(
     from agrijax.core.state import get_path, set_path
     from agrijax.core.units import MM_PER_CM
     from agrijax.models.day_dssat486 import SLOT, ledger_initial
+    from agrijax.processes.soil_dyn import porosity
     from agrijax.processes.soil_water.bucket_evap.ritchie import soilev_init
 
     slot = SLOT if slot is None else slot
@@ -532,17 +541,44 @@ def write_soil(
         if len(same) == len([q for q in ("ll", "dul", "sat", "u") if q in soil]):
             unchanged = jnp.all(jnp.stack(same)) if same else jnp.asarray(True)
             s = jax.tree.map(lambda a, n: jnp.where(unchanged, a, n).astype(jnp.asarray(a).dtype), state0, s)
+    # after the morning state (the state kept above where every quantity is kept): the season's
+    # first soil record (PS1) and the soil-dynamics slot's own fields: a kept quantity keeps
+    # the record's own value (the first row of a replayed run), POROS formed from the written DUL, SAT
+    rec = get_path(s, "iface.soil_prop")
+    rdt = jnp.asarray(rec.ll).dtype
+
+    def rec_layered(q: str, current: Any) -> Any:
+        if q not in soil:
+            return current
+        return select(q, current, conv(expand(jnp.asarray(soil[q], dt)))).astype(rdt)
+
+    def rec_scalar(q: str, current: Any) -> Any:
+        return current if q not in soil else select(q, current, conv(soil[q])).astype(rdt)
+
+    r = {q: rec_layered(q, getattr(rec, q)) for q in ("ll", "dul", "sat", "swcn")}
+    r.update({q: rec_scalar(q, getattr(rec, q)) for q in ("cn", "swcon")})
+    poros = porosity(rec.bd, r["dul"], r["sat"], rec.dlayr > 0.0).astype(rdt)
+    s = set_path(s, "iface.soil_prop", rec.replace(**r, poros=poros))
+    if "soil_dyn" in s:  # the slot's own SAT and its pending DUL, LL (the baseline, SOILDYN.for:988-992)
+        for own, q in (("sat", "sat"), ("dul_som", "dul"), ("ll_som", "ll")):
+            path = f"soil_dyn.{own}"
+            s = set_path(s, path, r[q].astype(jnp.asarray(get_path(s, path)).dtype))
     return p, s, fsoil
 
 
 def write_soil_forcing(forcing: Mapping[str, Any], fsoil: Mapping[str, Any]) -> dict[str, Any]:
-    """``forcing`` with the bucket forcing's daily soil set to the values of :func:`write_soil` on
-    every day (pure JAX; a forcing without a daily soil is returned as it is)."""
+    """``forcing`` with the daily soil set to the values of :func:`write_soil` on every day: the bucket
+    forcing's RATE-phase row and the soil-dynamics slot's daily series (``forcing["soil_dyn"]``, whose
+    row the day writes into PS1 at its ``SOILDYN`` INTEGR). Pure JAX; a forcing without one of the two
+    is returned without it."""
     f = dict(forcing)
+    tile = lambda new, cur: jnp.broadcast_to(new, jnp.shape(cur)).astype(jnp.asarray(cur).dtype)  # noqa: E731
     bf = f["soil"]
     if bf.soil is not None:
         fs = bf.soil
-        tile = lambda new, cur: jnp.broadcast_to(new, jnp.shape(cur)).astype(jnp.asarray(cur).dtype)  # noqa: E731
         new = {k: tile(fsoil[k], getattr(fs, k)) for k in FORCING_SOIL_VALUES}
         f["soil"] = bf.replace(soil=fs.replace(**new))
+    sd = f.get("soil_dyn")
+    if sd is not None:
+        f["soil_dyn"] = sd.replace(**{k: tile(fsoil[k], getattr(sd, k)) for k in FORCING_SOIL_VALUES})
     return f
