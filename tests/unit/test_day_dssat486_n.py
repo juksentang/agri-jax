@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import os
 from pathlib import Path
 from typing import Any
 
@@ -1247,19 +1248,28 @@ def test_write_report_stamps_the_rows_file(tmp_path: Path, monkeypatch) -> None:
     )
     assert meta["sha256"] == hashlib.sha256(p.read_bytes()).hexdigest()
     assert meta["utc"].endswith("Z") and len(meta["utc"]) == len("2026-01-01T00:00:00Z")
-    # no staged graph: the repository's head (or None without git); no job
+    # no staged graph: the head a git program reports, None without a git program or a repository; no
+    # job (fake git programs, so the test needs neither git nor a checkout)
     monkeypatch.setattr(h, "GIT_GRAPH", tmp_path / "absent")
     monkeypatch.delenv(h.JOB_ENV)
-    import subprocess
 
-    r = subprocess.run(
-        ["git", "-C", str(h.REPO), "rev-parse", "HEAD"], capture_output=True, text=True, check=False
-    )
-    want = r.stdout.strip() if r.returncode == 0 else None
-    meta = json.loads(
-        (h.write_report(rows, tmp_path, "report_test.json").parent / "report_test.json.meta.json").read_text()
-    )
-    assert (meta["head"], meta["job"]) == (want, None)
+    def head_with(git: str) -> object:
+        monkeypatch.setattr(h, "GIT", git)
+        out = h.write_report(rows, tmp_path, "report_test.json").parent / "report_test.json.meta.json"
+        meta = json.loads(out.read_text())
+        assert meta["job"] is None
+        return meta["head"]
+
+    assert head_with(str(tmp_path / "no_such_git")) is None
+    if os.name == "posix":
+        fake = tmp_path / "fake_git"
+        fake.write_text("#!/bin/sh\necho 0123456789abcdef\n")
+        fake.chmod(0o755)
+        assert head_with(str(fake)) == "0123456789abcdef"
+        fails = tmp_path / "failing_git"
+        fails.write_text("#!/bin/sh\nexit 128\n")
+        fails.chmod(0o755)
+        assert head_with(str(fails)) is None
 
 
 # ------------------------------------------------------------------ the static soil (harness)

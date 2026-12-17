@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -413,6 +414,16 @@ def _registered_sites_exact():
             setattr(mod, name, fn)
 
 
+def _unit_registry_test() -> Any:
+    """``tests/unit/test_process_registry.py`` as the package ``unit`` (``tests/unit`` has an
+    ``__init__``), whatever directory pytest runs from and whether it runs as ``pytest`` or
+    ``python -m pytest``."""
+    tests_dir = str(Path(__file__).resolve().parents[1])
+    if tests_dir not in sys.path:
+        sys.path.insert(0, tests_dir)
+    return importlib.import_module("unit.test_process_registry")
+
+
 def test_the_registered_sites_are_the_whole_straight_through_derivative(exp):
     """No unregistered straight-through path: with every registered site in the exact mode, the ste
     program's values and derivatives equal the exact program's bit for bit, on the nine weather-year x
@@ -425,7 +436,7 @@ def test_the_registered_sites_are_the_whole_straight_through_derivative(exp):
     th = np.repeat(x[None], 6 * n, axis=0)
     tan = np.tile(np.eye(6), (n, 1))
     scn = np.repeat(np.arange(n), 6)
-    from tests.unit.test_process_registry import _quantiser_call_sites
+    _quantiser_call_sites = _unit_registry_test()._quantiser_call_sites
 
     # the sites switched to the exact mode are every straight-through call site of the package (the
     # static scan of the source: every trunc_st / round_st call; real4_store has the cast's derivative
@@ -435,7 +446,7 @@ def test_the_registered_sites_are_the_whole_straight_through_derivative(exp):
     # the registry holds the processes of the imported modules: the modules the maize day does not run
     # (the soil temperature STEMP, the soil nitrogen and organic matter) register their sites only once
     # imported, so every module with a process is imported (as the static guard of the unit tier does)
-    from tests.unit.test_process_registry import _decorated_processes
+    _decorated_processes = _unit_registry_test()._decorated_processes
 
     for f, _, _ in _decorated_processes(root):
         importlib.import_module("agrijax." + f[: -len(".py")].replace("/", "."))

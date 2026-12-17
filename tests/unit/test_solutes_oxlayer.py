@@ -36,7 +36,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from tests.unit.test_solutes_equil2 import EQUIL2_SAVED, equil2_t
 
 from agrijax.core.grad import gradient_mode
 from agrijax.core.process import registry
@@ -61,6 +60,8 @@ from agrijax.processes.solutes.state import (
     SolutesParams,
     SolutesState,
 )
+
+from .test_solutes_equil2 import EQUIL2_SAVED, equil2_t
 
 pytestmark = pytest.mark.allow_skip(
     reason="the float64 cases need jax_enable_x64 (skipped in the float32 tier)"

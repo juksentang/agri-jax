@@ -6,7 +6,7 @@ Inputs of one run (``<EXP>_t<NN>``):
 
 * the reference run itself: the shipped ``dscsm048``, nitrogen on, a one-treatment batch made in the
   test (:func:`agrijax.sites.dssat_free_run.run_reference` with ``nitrogen=True``; its outputs equal the
-  one-treatment runs ``$AGRI_JAX_DATA/n/ref_n_on_trt/<key>``, ``test_n_sets.py``), which gives
+  one-treatment runs ``$AGRI_JAX_DATA/n/ref_n_on_trt/<key>``), which gives
   CERES-Maize's parameters (``DSSAT48.INP``, ``.ECO``, ``.SPE``), the crop weather (``Weather.OUT``)
   and the printed reference (``PlantGro.OUT``, ``PlantN.OUT``, ``Summary.OUT``);
 * the **whole nitrogen-on water-side forcing**: the soil, the soil water's inputs and the SPAM
@@ -363,18 +363,24 @@ REPO = Path(__file__).resolve().parents[2]
 GIT_GRAPH = REPO / ".remote" / "git_graph"
 #: the cluster job a report was written in
 JOB_ENV = "SLURM_JOB_ID"
+#: the git program :func:`tested_head` asks (a tree without git, or without ``.git``, gives ``None``)
+GIT = "git"
 
 
 def tested_head() -> str | None:
     """The head of the tested tree: the first commit of :data:`GIT_GRAPH` (a synced cluster tree, which
-    has no ``.git``), else ``git rev-parse HEAD`` of :data:`REPO`; ``None`` without either."""
+    has no ``.git``), else ``git rev-parse HEAD`` of :data:`REPO`; ``None`` without either (no graph and no
+    git program, or no repository)."""
     if GIT_GRAPH.is_file():
         first = GIT_GRAPH.read_text().split("\n", 1)[0].split()
         if first:
             return first[0]
-    r = subprocess.run(
-        ["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True, check=False
-    )
+    try:
+        r = subprocess.run(
+            [GIT, "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True, check=False
+        )
+    except OSError:  # no git program
+        return None
     if r.returncode != 0:
         return None
     return r.stdout.strip() or None
